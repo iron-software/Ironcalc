@@ -1727,7 +1727,8 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Index => static_analysis_index(args),
         Function::Indirect => static_analysis_indirect(args),
         Function::Lookup => not_implemented(args),
-        Function::Match => not_implemented(args),
+        // IronXL: MATCH gives one position for each element of its lookup_value.
+        Function::Match => broadcast_static_result(args.iter().take(1)),
         Function::Offset => static_analysis_offset(args),
         Function::Row => StaticResult::Scalar,
         Function::Rows => not_implemented(args),
@@ -1769,7 +1770,8 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Mid => scalar_arguments(args),
         Function::Rept => not_implemented(args),
         Function::Right => scalar_arguments(args),
-        Function::Search => not_implemented(args),
+        // IronXL: SEARCH broadcasts over its arguments, as LEFT, RIGHT and MID do.
+        Function::Search => scalar_arguments(args),
         Function::Substitute => not_implemented(args),
         Function::Regexextract => {
             if args.len() == 3 {
@@ -1804,7 +1806,8 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Replace => not_implemented(args),
         Function::Replaceb => not_implemented(args),
         Function::Rightb => not_implemented(args),
-        Function::Searchb => not_implemented(args),
+        // IronXL: SEARCHB is SEARCH, so it has the same shape.
+        Function::Searchb => scalar_arguments(args),
         Function::Upper => scalar_arguments(args),
         Function::Value => not_implemented(args),
         Function::Valuetotext => not_implemented(args),

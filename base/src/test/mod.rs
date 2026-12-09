@@ -138,6 +138,7 @@ mod test_fn_mmult;
 mod test_fn_oddfprice;
 mod test_fn_round;
 mod test_fn_scan;
+mod test_fn_search_match_arrays;
 mod test_fn_tocol_torow;
 mod test_fn_transpose;
 mod test_fn_type;

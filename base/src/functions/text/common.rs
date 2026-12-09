@@ -129,6 +129,51 @@ fn mid_element(
     Ok(ArrayNode::String(result))
 }
 
+/// Computes a single SEARCH result from one element of each argument. A number or a Boolean
+/// element is read as its text. The start position is read as a number, as the scalar SEARCH
+/// reads it. The error carries the message of the scalar result.
+fn search_element(
+    model: &Model,
+    find_text: Option<&ArrayNode>,
+    within_text: Option<&ArrayNode>,
+    start_num: Option<&ArrayNode>,
+) -> Result<f64, (Error, &'static str)> {
+    let (find_text, within_text, start_num) = match (find_text, within_text, start_num) {
+        (Some(f), Some(w), Some(s)) => (f, w, s),
+        // A broadcast hole (incompatible dimensions) yields #N/A, as in Excel.
+        _ => return Err((Error::NA, "Incompatible dimensions")),
+    };
+    let find_text = array_node_to_string(find_text).map_err(|e| (e, ""))?;
+    let within_text = array_node_to_string(within_text).map_err(|e| (e, ""))?;
+    let start_num = match start_num {
+        ArrayNode::Number(v) => *v,
+        ArrayNode::Boolean(b) => f64::from(u8::from(*b)),
+        ArrayNode::Empty => 0.0,
+        ArrayNode::String(s) => match model.cast_number(s) {
+            Some(v) => v,
+            None => return Err((Error::VALUE, "Expecting number")),
+        },
+        ArrayNode::Error(e) => return Err((e.clone(), "")),
+    }
+    .floor();
+    if start_num < 1.0 {
+        return Err((Error::VALUE, "Start num must be >= 1"));
+    }
+    let start_num = start_num as usize;
+    if start_num > within_text.len() {
+        return Err((Error::VALUE, "Start num greater than length"));
+    }
+    // SEARCH is case insensitive
+    match search(
+        &find_text.to_lowercase(),
+        &within_text.to_lowercase(),
+        start_num,
+    ) {
+        Some(position) => Ok(position as f64),
+        None => Err((Error::VALUE, "Text not found")),
+    }
+}
+
 /// Broadcasts `compute` over the (possibly array) `operands`. When every operand
 /// is a scalar the result is a single value; otherwise it is an array whose shape
 /// is the element-wise maximum of the operand shapes.
@@ -431,57 +476,52 @@ impl<'a> Model<'a> {
     ///  * Allows wildcards
     ///  * It is case insensitive
     ///    SEARCH(find_text, within_text, [start_num])
+    ///
+    /// IronXL: SEARCH(find_text, within_text, [start_num]). Each argument can be a range or an
+    /// array. Then the result is an array with one position for each element, in the broadcast
+    /// shape of the arguments, as LEFT, RIGHT and MID give. Scalar arguments give one value.
     pub(crate) fn fn_search(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);
         }
-        let find_text = match self.get_string(&args[0], cell) {
-            Ok(s) => s,
-            Err(s) => return s,
+        let find_text = match self.text_arg(&args[0], cell) {
+            Ok(o) => o,
+            Err(e) => return e,
         };
-        let within_text = match self.get_string(&args[1], cell) {
-            Ok(s) => s,
-            Err(s) => return s,
+        let within_text = match self.text_arg(&args[1], cell) {
+            Ok(o) => o,
+            Err(e) => return e,
         };
         let start_num = if args.len() == 3 {
-            match self.get_number(&args[2], cell) {
-                Ok(s) => s.floor(),
-                Err(s) => return s,
+            match self.text_arg(&args[2], cell) {
+                Ok(o) => o,
+                Err(e) => return e,
             }
         } else {
-            1.0
+            TextArg::Scalar(ArrayNode::Number(1.0))
         };
-
-        if start_num < 1.0 {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Start num must be >= 1".to_string(),
+        let model: &Model = self;
+        let compute = |i, j| {
+            search_element(
+                model,
+                find_text.elem(i, j),
+                within_text.elem(i, j),
+                start_num.elem(i, j),
+            )
+        };
+        let operands = [&find_text, &within_text, &start_num];
+        if operands.iter().all(|o| matches!(o, TextArg::Scalar(_))) {
+            // A scalar result keeps the message of each error.
+            return match compute(0, 0) {
+                Ok(position) => CalcResult::Number(position),
+                Err((error, message)) => CalcResult::new_error(error, cell, message.to_string()),
             };
         }
-        let start_num = start_num as usize;
-
-        if start_num > within_text.len() {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Start num greater than length".to_string(),
-            };
-        }
-        // SEARCH is case insensitive
-        if let Some(s) = search(
-            &find_text.to_lowercase(),
-            &within_text.to_lowercase(),
-            start_num,
-        ) {
-            CalcResult::Number(s as f64)
-        } else {
-            CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Text not found".to_string(),
-            }
-        }
+        broadcast_text(cell, &operands, |i, j| {
+            compute(i, j)
+                .map(ArrayNode::Number)
+                .map_err(|(error, _)| error)
+        })
     }
 
     // LEN, LEFT, RIGHT, MID, LOWER, UPPER, TRIM
