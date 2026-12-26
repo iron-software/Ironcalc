@@ -18,4 +18,5 @@ mod test_range_chain;
 mod test_ranges;
 mod test_stringify;
 mod test_tables;
+mod test_unexpected_token_position;
 mod utils;

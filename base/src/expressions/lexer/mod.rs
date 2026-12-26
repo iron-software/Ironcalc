@@ -770,6 +770,17 @@ impl<'a> Lexer<'a> {
     }
 
     fn consume_whitespace(&mut self) {
+        self.position = self.whitespace_end();
+    }
+
+    /// IronXL: the position of the first character of the next token: the position after the white space. The lexer
+    /// does not move. A parse error names this position, so the error names the character of the token.
+    pub fn get_token_start(&self) -> i32 {
+        self.whitespace_end() as i32
+    }
+
+    // IronXL: the position after the white space at the position of the lexer.
+    fn whitespace_end(&self) -> usize {
         let mut position = self.position;
         let len = self.len;
         while position < len {
@@ -779,7 +790,7 @@ impl<'a> Lexer<'a> {
             }
             position += 1;
         }
-        self.position = position;
+        position
     }
 
     fn consume_absolute_reference(&mut self) -> TokenType {
