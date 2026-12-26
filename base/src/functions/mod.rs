@@ -2302,11 +2302,10 @@ impl<'a> Model<'a> {
         args: &[Node],
         cell: CellReferenceIndex,
     ) -> CalcResult {
-        // IronXL: a function that takes a 3-D reference reads one reference for each sheet of its span.
+        // IronXL: a function that takes a 3-D reference reads one reference for each sheet of its span. A defined name
+        // whose formula is one 3-D reference is that 3-D reference.
         if crate::three_d::takes_three_d(kind)
-            && args
-                .iter()
-                .any(|arg| matches!(arg, Node::Reference3DKind { .. }))
+            && args.iter().any(|arg| self.three_d_argument(arg).is_some())
         {
             return match self.three_d_arguments(args) {
                 Some(expanded) => self.evaluate_function(kind, &expanded, cell),

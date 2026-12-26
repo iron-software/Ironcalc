@@ -3,13 +3,14 @@
 //! A 3-D reference names the same cell or range on each sheet from its first end to its last end, in the order of the
 //! sheets. The ends can be in any order. As in Excel, only the functions of [`takes_three_d`] read it: each 3-D argument
 //! becomes one reference for each sheet of the span, and the function reads them with its rules for a reference of one
-//! sheet. A 3-D reference in every other place gives `#VALUE!`. An end that no sheet has gives `#REF!`.
+//! sheet. A defined name whose formula is one 3-D reference is that 3-D reference in these functions. A 3-D reference in
+//! every other place gives `#VALUE!`. An end that no sheet has gives `#REF!`.
 
 use crate::{
     calc_result::CalcResult,
     expressions::{parser::Node, token::Error, types::CellReferenceIndex},
     functions::Function,
-    model::Model,
+    model::{Model, ParsedDefinedName},
 };
 
 /// True for each function that Excel lets take a 3-D reference.
@@ -114,24 +115,45 @@ impl Model<'_> {
         }
     }
 
+    /// The 3-D reference of an argument: the argument itself when it is a 3-D reference, or the formula of a defined
+    /// name in scope when that formula is one 3-D reference, such as the name of `Sheet1:Sheet2!$A$1`. Else None.
+    pub(crate) fn three_d_argument(&self, arg: &Node) -> Option<Node> {
+        let (name, scope) = match arg {
+            Node::Reference3DKind { .. } => return Some(arg.clone()),
+            Node::DefinedNameKind((name, scope, _)) => (name, *scope),
+            Node::SheetDefinedNameKind {
+                name,
+                sheet_index: scope @ Some(_),
+                formula: Some(_),
+                ..
+            } => (name, *scope),
+            _ => return None,
+        };
+        match self.get_parsed_defined_name(name, scope) {
+            Ok(Some(ParsedDefinedName::Formula(node @ Node::Reference3DKind { .. }))) => Some(node),
+            _ => None,
+        }
+    }
+
     /// The arguments of a function that takes a 3-D reference, with each 3-D argument replaced by one reference for each
-    /// sheet of its span, in the order of the sheets. None when an end of a 3-D argument is not a sheet.
+    /// sheet of its span, in the order of the sheets. A defined name of one 3-D reference is a 3-D argument. None when an
+    /// end of a 3-D argument is not a sheet.
     pub(crate) fn three_d_arguments(&self, args: &[Node]) -> Option<Vec<Node>> {
         let mut expanded = Vec::with_capacity(args.len());
         for arg in args {
-            match arg {
-                Node::Reference3DKind {
+            match self.three_d_argument(arg) {
+                Some(Node::Reference3DKind {
                     first_index,
                     last_index,
                     reference,
                     ..
-                } => {
-                    for sheet in span(*first_index, *last_index)? {
+                }) => {
+                    for sheet in span(first_index, last_index)? {
                         let name = &self.workbook.worksheets.get(sheet as usize)?.name;
-                        expanded.push(on_sheet(reference, sheet, name));
+                        expanded.push(on_sheet(&reference, sheet, name));
                     }
                 }
-                other => expanded.push(other.clone()),
+                _ => expanded.push(arg.clone()),
             }
         }
         Some(expanded)
