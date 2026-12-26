@@ -925,6 +925,18 @@ impl<'a> Parser<'a> {
                 reference: Box::new(reference),
             };
         }
+        // IronXL: a defined name in scope whose text is also a column, such as `PC`, is the name side of the range
+        // operator before a cell reference: `PC:Sheet2!A2` and `PC:A2`. Without a defined name, the text keeps its
+        // meaning as a column range.
+        if let Some(name) = self.lexer.consume_column_name_side() {
+            let defined_name = self
+                .get_sheet_index_by_name(&self.context.sheet)
+                .and_then(|sheet| self.get_defined_name(&name, sheet));
+            if let Some((scope, formula)) = defined_name {
+                return Node::DefinedNameKind((name, scope, formula));
+            }
+            self.lexer.set_position(start);
+        }
         let next_token = self.lexer.next_token();
         match next_token {
             TokenType::LeftParenthesis => {

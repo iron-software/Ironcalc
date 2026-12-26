@@ -902,6 +902,38 @@ impl<'a> Lexer<'a> {
         None
     }
 
+    /// IronXL: reads a name that is also a column, such as `PC` in `PC:Sheet2!A2` or `PC:A2`, when it starts at the
+    /// position of the next token. A `:` follows the name, and a cell reference, with or without a sheet, follows the
+    /// `:`. Returns the name, and the next token is the `:`. Returns None and moves nothing for every other text.
+    ///
+    /// `next_token` never calls this function, so the token stream of a formula does not change. The parser calls it
+    /// and keeps the name only when a defined name in scope has the name. Else `PC:PC` and `A:B` are column ranges.
+    pub fn consume_column_name_side(&mut self) -> Option<String> {
+        let position = self.position;
+        if self.mode == LexerMode::A1 {
+            self.next_token_position = None;
+            self.consume_whitespace();
+            let start = self.position;
+            let name = self.consume_identifier();
+            let end = self.position;
+            let after_bracket = start > 0 && self.chars[start - 1] == ']';
+            if !after_bracket
+                && utils::is_valid_column(&name.to_uppercase())
+                && self.chars.get(end) == Some(&':')
+            {
+                self.position = end + 1;
+                if matches!(self.next_token(), TokenType::Reference { .. }) {
+                    self.position = end;
+                    self.next_token_position = None;
+                    return Some(name);
+                }
+            }
+        }
+        self.position = position;
+        self.next_token_position = None;
+        None
+    }
+
     // Returns the defined name of a sheet that starts at `start`, after its '!', and the position after the name.
     // The name is an identifier that is not a reference, and no '(', '[' or '!' follows it.
     // Example: Rate in Sheet1!Rate
