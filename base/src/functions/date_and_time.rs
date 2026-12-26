@@ -178,6 +178,7 @@ macro_rules! time_part_fn {
 
 use crate::arithmetic::bcast_idx;
 use crate::expressions::types::CellReferenceIndex;
+use crate::formatter::dates::date_text_serial;
 use crate::formatter::dates::date_to_serial_number;
 use crate::formatter::dates::iso_week_of_serial;
 use crate::formatter::dates::permissive_date_to_serial_number;
@@ -573,15 +574,9 @@ pub(crate) fn parse_datevalue_text(value: &str, date_system: DateSystem) -> Resu
     let month = parse_month_simple(month_str)?;
     let year = parse_year_simple(year_str)?;
 
-    // Excel 1900 leap-year bug: 29-Feb-1900 is treated as serial 60
-    if date_system == DateSystem::Date1900 && year == 1900 && month == 2 && day == 29 {
-        return Ok(60);
-    }
-
-    match date_to_serial_number(day, month, year, date_system) {
-        Ok(n) => Ok(n),
-        Err(_) => Err("Not a valid date".to_string()),
-    }
+    // IronXL: the shared rule of a date text reads 29-Feb-1900 as serial 60 and refuses a date
+    // outside the dates of the date system.
+    date_text_serial(day, month, year, date_system).map_err(|_| "Not a valid date".to_string())
 }
 
 impl<'a> Model<'a> {

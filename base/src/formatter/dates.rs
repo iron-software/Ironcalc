@@ -179,6 +179,36 @@ pub fn date_to_serial_number(
     }
 }
 
+/// IronXL: the serial number of a date that a date text names, as Excel reads a date text. Each
+/// reader of a date text uses this function: `DATEVALUE`, `VALUE`, the text-to-number cast, and the
+/// criteria grammar.
+///
+/// - In the 1900 date system, 29 February 1900 is serial 60, the fictional day of Excel
+///   (IronXL ADR 029).
+/// - A date outside the dates of the date system is not a date: before 1 January 1900 (1900 date
+///   system) or 1 January 1904 (1904 date system), or after 31 December 9999 (IronXL ADR 043,
+///   Time text).
+///
+/// `DATE`, `EOMONTH`, and the other date functions use `date_to_serial_number`, which has other
+/// rules.
+pub fn date_text_serial(
+    day: u32,
+    month: u32,
+    year: i32,
+    date_system: DateSystem,
+) -> Result<i32, String> {
+    if date_system == DateSystem::Date1900 && (year, month, day) == (1900, 2, 29) {
+        return Ok(FEBRUARY_29_1900 as i32);
+    }
+    date_to_serial_number(day, month, year, date_system).and_then(|serial| {
+        if (date_system.minimum_serial()..=date_system.maximum_serial()).contains(&serial) {
+            Ok(serial)
+        } else {
+            Err(DATE_OUT_OF_RANGE_MESSAGE.to_string())
+        }
+    })
+}
+
 pub fn permissive_date_to_serial_number(
     day: i32,
     month: i32,
@@ -347,6 +377,35 @@ mod tests {
             days_between(date(1904, 1, 1), date(1904, 3, 1), date_1904),
             60
         );
+    }
+
+    #[test]
+    fn date_text_serial_reads_the_dates_of_the_date_system() {
+        let date_1900 = DateSystem::Date1900;
+        let date_1904 = DateSystem::Date1904;
+        let out_of_range = Err(DATE_OUT_OF_RANGE_MESSAGE.to_string());
+        // 1900 date system: from 1 January 1900 to 31 December 9999, with 29 February 1900.
+        assert_eq!(date_text_serial(31, 12, 1899, date_1900), out_of_range);
+        assert_eq!(date_text_serial(1, 1, 1800, date_1900), out_of_range);
+        assert_eq!(date_text_serial(1, 1, 1900, date_1900), Ok(1));
+        assert_eq!(date_text_serial(28, 2, 1900, date_1900), Ok(59));
+        assert_eq!(date_text_serial(29, 2, 1900, date_1900), Ok(60));
+        assert_eq!(date_text_serial(1, 3, 1900, date_1900), Ok(61));
+        assert_eq!(date_text_serial(31, 12, 9999, date_1900), Ok(2_958_465));
+        assert_eq!(date_text_serial(1, 1, 10000, date_1900), out_of_range);
+        assert_eq!(date_text_serial(29, 2, 1901, date_1900), out_of_range);
+        assert_eq!(date_text_serial(30, 2, 1900, date_1900), out_of_range);
+        // 1904 date system: from 1 January 1904; 29 February 1900 is not a date.
+        assert_eq!(date_text_serial(31, 12, 1903, date_1904), out_of_range);
+        assert_eq!(date_text_serial(29, 2, 1900, date_1904), out_of_range);
+        assert_eq!(date_text_serial(1, 1, 1904, date_1904), Ok(0));
+        assert_eq!(
+            date_text_serial(31, 12, 9999, date_1904),
+            Ok(date_1904.maximum_serial())
+        );
+        // The date functions keep their own rules.
+        assert_eq!(date_to_serial_number(31, 12, 1899, date_1900), Ok(0));
+        assert_eq!(date_to_serial_number(29, 2, 1900, date_1900), out_of_range);
     }
 
     #[test]

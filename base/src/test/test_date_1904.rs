@@ -324,13 +324,10 @@ fn text_date_leap_day_1900() {
     assert_eq!(number(&model, "A1"), 60.0);
     assert_eq!(number(&model, "A4"), 1461.0);
     assert_eq!(number(&model, "A5"), 1.0);
-    // Upstream behaviour that the 1904 date system does not change: VALUE and typed input do
-    // not read the fictional date 1900-02-29.
-    assert_eq!(model._get_text("A2"), "#VALUE!");
-    assert_eq!(
-        model.get_cell_value_by_ref("Sheet1!A3"),
-        Ok(CellValue::String("1900-02-29".to_string()))
-    );
+    // IronXL: each reader of a date text reads the fictional date 1900-02-29 as serial 60, as
+    // Excel does (IronXL ADR 029 and ADR 043).
+    assert_eq!(number(&model, "A2"), 60.0);
+    assert_eq!(number(&model, "A3"), 60.0);
 }
 
 #[test]
