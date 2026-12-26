@@ -72,7 +72,6 @@ fn datevalue_invalid_long_date_text() {
         "Jan 2,, 2020",
         "Foo 2, 2020",
         "Jan 2, 2020 12:00",
-        "Jan 2",
         "2 Foo 2020",
     ];
     for (row, text) in texts.iter().enumerate() {

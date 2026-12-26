@@ -187,6 +187,7 @@ use crate::formatter::dates::DateSystem;
 use crate::formatter::dates::DATE_OUT_OF_RANGE_MESSAGE;
 use crate::formatter::format::parse_long_date;
 use crate::formatter::format::parse_time;
+use crate::formatter::format::parse_two_part_date_text;
 use crate::number_format::to_precision;
 use crate::{
     calc_result::CalcResult,
@@ -1304,11 +1305,23 @@ impl<'a> Model<'a> {
         }
         match self.evaluate_node_in_context(&args[0], cell) {
             // IronXL: a text that `parse_datevalue_text` refuses can be a long date with a month
-            // name, such as "Jan 2, 2020" or "2 Jan 2020". The shared grammar of the cast reads it.
+            // name, such as "Jan 2, 2020" or "2 Jan 2020", or a date of two parts with a month
+            // name, such as "Jan 2020" or "2-Jan". The shared grammar of the cast reads it. A day
+            // without a year is in the year of the clock, as `TODAY` reads it.
             CalcResult::String(s) => {
-                match parse_datevalue_text(&s, self.date_system).or_else(|_| {
-                    parse_long_date(s.trim(), self.locale, self.date_system).map(|(n, _)| n)
-                }) {
+                match parse_datevalue_text(&s, self.date_system)
+                    .or_else(|_| {
+                        parse_long_date(s.trim(), self.locale, self.date_system).map(|(n, _)| n)
+                    })
+                    .or_else(|_| {
+                        parse_two_part_date_text(
+                            &s,
+                            self.locale,
+                            self.date_system,
+                            self.current_year(),
+                        )
+                        .map(|(n, _)| n)
+                    }) {
                     Ok(n) => CalcResult::Number(n as f64),
                     Err(_) => CalcResult::Error {
                         error: Error::VALUE,

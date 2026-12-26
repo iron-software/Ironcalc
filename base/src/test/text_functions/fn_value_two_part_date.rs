@@ -179,17 +179,15 @@ fn earlier_date_and_time_texts_keep_their_numbers() {
     model._set("A2", "=VALUE(\"Jan 2, 2020\")");
     model._set("A3", "=VALUE(\"1/2/2020\")");
     model._set("A4", "=VALUE(\"12:00\")");
-    model._set("A5", "=DATEVALUE(\"Jan 2020\")");
-    model._set("A6", "=DATEVALUE(\"2-Jan\")");
-    model._set("A7", "=VALUE(\"1.5\")");
+    model._set("A5", "=VALUE(\"1/2\")");
+    model._set("A6", "=VALUE(\"1.5\")");
     model.evaluate();
     assert_eq!(number(&model, "A1"), 43832.0);
     assert_eq!(number(&model, "A2"), 43832.0);
     assert_eq!(number(&model, "A3"), 43832.0);
     assert_eq!(number(&model, "A4"), 0.5);
-    assert_eq!(model._get_text("A5"), "#VALUE!");
-    assert_eq!(model._get_text("A6"), "#VALUE!");
-    assert_eq!(number(&model, "A7"), 1.5);
+    assert_eq!(number(&model, "A5"), 44563.0);
+    assert_eq!(number(&model, "A6"), 1.5);
 }
 
 // The public criterion reads a date text without a year in the year that its caller gives.

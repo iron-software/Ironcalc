@@ -1255,7 +1255,7 @@ fn is_digits(text: &str) -> bool {
 ///   the date is the first day of that month, such as `Jan-32` for 1 January 1932.
 ///
 /// `current_year` is the year of the host clock, as `TODAY` reads it. Without it (`None`), a text
-/// that needs the current year does not read as a date. `parse_date` gives each part.
+/// that needs the current year does not read as a date. `parse_two_part_date_text` gives each part.
 fn parse_two_part_date(
     first: &str,
     second: &str,
@@ -1302,6 +1302,33 @@ fn parse_two_part_date(
         }
         _ => Err(error()),
     }
+}
+
+/// IronXL: reads a date text of two parts with a month name, such as `Jan 2020` or `2-Jan`, as
+/// `parse_two_part_date` says. The text can have white space before and after it. The separator
+/// is `/` when the text has one, else `-`, else the first white space. A text with `.` and no `/`
+/// or `-` is not a two-part date. `parse_date` (for `VALUE` and the cast) and `DATEVALUE` read a
+/// two-part date text with this function, so both read the same texts.
+pub(crate) fn parse_two_part_date_text(
+    value: &str,
+    locale: &Locale,
+    date_system: DateSystem,
+    current_year: Option<i32>,
+) -> Result<(i32, String), String> {
+    let value = value.trim();
+    let parts = if value.contains('/') {
+        value.split_once('/')
+    } else if value.contains('-') {
+        value.split_once('-')
+    } else if value.contains('.') {
+        None
+    } else {
+        value
+            .split_once(char::is_whitespace)
+            .map(|(first, second)| (first, second.trim_start()))
+    };
+    let (first, second) = parts.ok_or_else(|| "Not a valid date".to_string())?;
+    parse_two_part_date(first, second, locale, date_system, current_year)
 }
 
 /// IronXL: reads a month number, `/` and a day number, such as `1/2`, as that day in
@@ -1374,18 +1401,8 @@ pub(crate) fn parse_date(
     } else if value.contains('.') {
         '.'
     } else {
-        return parse_long_date(value, locale, date_system).or_else(|error| {
-            match value.split_once(char::is_whitespace) {
-                Some((first, second)) => parse_two_part_date(
-                    first,
-                    second.trim_start(),
-                    locale,
-                    date_system,
-                    current_year,
-                ),
-                None => Err(error),
-            }
-        });
+        return parse_long_date(value, locale, date_system)
+            .or_else(|_| parse_two_part_date_text(value, locale, date_system, current_year));
     };
 
     let parts: Vec<&str> = value.split(separator).collect();
@@ -1420,7 +1437,7 @@ pub(crate) fn parse_date(
     } else if parts.len() == 2 && separator == '/' && is_digits(parts[0]) && is_digits(parts[1]) {
         return parse_month_and_day(parts[0], parts[1], locale, date_system, current_year);
     } else if parts.len() == 2 && separator != '.' {
-        return parse_two_part_date(parts[0], parts[1], locale, date_system, current_year);
+        return parse_two_part_date_text(value, locale, date_system, current_year);
     } else {
         return Err("Not a valid date".to_string());
     };
