@@ -1763,7 +1763,8 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Concat => not_implemented(args),
         Function::Concatenate => not_implemented(args),
         Function::Exact => not_implemented(args),
-        Function::Find => not_implemented(args),
+        // IronXL: FIND broadcasts over its arguments, as SEARCH does.
+        Function::Find => scalar_arguments(args),
         // LEFT/MID/RIGHT broadcast element-wise: an array/range argument yields an array.
         Function::Left => scalar_arguments(args),
         Function::Len => scalar_arguments(args),
@@ -1798,7 +1799,8 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Asc => not_implemented(args),
         Function::Arraytotext => not_implemented(args),
         Function::Dollar => not_implemented(args),
-        Function::Findb => not_implemented(args),
+        // IronXL: FINDB is FIND, so it has the same shape.
+        Function::Findb => scalar_arguments(args),
         Function::Fixed => not_implemented(args),
         Function::Leftb => not_implemented(args),
         Function::Lenb => not_implemented(args),

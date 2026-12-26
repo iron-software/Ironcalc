@@ -129,14 +129,29 @@ fn mid_element(
     Ok(ArrayNode::String(result))
 }
 
-/// Computes a single SEARCH result from one element of each argument. A number or a Boolean
-/// element is read as its text. The start position is read as a number, as the scalar SEARCH
-/// reads it. The error carries the message of the scalar result.
-fn search_element(
+/// IronXL: the rule that FIND and SEARCH use to find `find_text` in `within_text` from the
+/// character position `start`. It gives the position of the match, or `None`.
+type TextMatch = fn(&str, &str, usize) -> Option<i32>;
+
+/// IronXL: the SEARCH match rule. It ignores the case and reads wildcards.
+fn search_ignoring_case(find_text: &str, within_text: &str, start: usize) -> Option<i32> {
+    search(
+        &find_text.to_lowercase(),
+        &within_text.to_lowercase(),
+        start,
+    )
+}
+
+/// Computes a single FIND or SEARCH result from one element of each argument, with the match rule
+/// `text_match`. A number or a Boolean element is read as its text. The start position is read as
+/// a number, as the scalar FIND and SEARCH read it. The error carries the message of the scalar
+/// result.
+fn position_element(
     model: &Model,
     find_text: Option<&ArrayNode>,
     within_text: Option<&ArrayNode>,
     start_num: Option<&ArrayNode>,
+    text_match: TextMatch,
 ) -> Result<f64, (Error, &'static str)> {
     let (find_text, within_text, start_num) = match (find_text, within_text, start_num) {
         (Some(f), Some(w), Some(s)) => (f, w, s),
@@ -163,12 +178,7 @@ fn search_element(
     if start_num > within_text.len() {
         return Err((Error::VALUE, "Start num greater than length"));
     }
-    // SEARCH is case insensitive
-    match search(
-        &find_text.to_lowercase(),
-        &within_text.to_lowercase(),
-        start_num,
-    ) {
+    match text_match(&find_text, &within_text, start_num) {
         Some(position) => Ok(position as f64),
         None => Err((Error::VALUE, "Text not found")),
     }
@@ -182,13 +192,7 @@ fn broadcast_text(
     operands: &[&TextArg],
     compute: impl Fn(usize, usize) -> Result<ArrayNode, Error>,
 ) -> CalcResult {
-    let mut rows = 1;
-    let mut cols = 1;
-    for operand in operands {
-        let (r, c) = operand.dims();
-        rows = rows.max(r);
-        cols = cols.max(c);
-    }
+    let (rows, cols) = broadcast_shape(operands);
 
     // All scalars: return a single value.
     if rows <= 1 && cols <= 1 {
@@ -201,6 +205,27 @@ fn broadcast_text(
         };
     }
 
+    broadcast_array(rows, cols, compute)
+}
+
+/// The element-wise maximum (rows, columns) shape of the `operands`.
+fn broadcast_shape(operands: &[&TextArg]) -> (usize, usize) {
+    let mut rows = 1;
+    let mut cols = 1;
+    for operand in operands {
+        let (r, c) = operand.dims();
+        rows = rows.max(r);
+        cols = cols.max(c);
+    }
+    (rows, cols)
+}
+
+/// An array of `rows` by `cols` values of `compute`. An error of `compute` becomes an error element.
+fn broadcast_array(
+    rows: usize,
+    cols: usize,
+    compute: impl Fn(usize, usize) -> Result<ArrayNode, Error>,
+) -> CalcResult {
     let mut result = Vec::with_capacity(rows);
     for i in 0..rows {
         let mut data_row = Vec::with_capacity(cols);
@@ -424,52 +449,11 @@ impl<'a> Model<'a> {
     ///  * If start_num is not greater than zero, FIND and FINDB return the #VALUE! error value.
     ///  * If start_num is greater than the length of within_text, FIND and FINDB return the #VALUE! error value.
     ///    NB: FINDB is not implemented. It is the same as FIND function unless locale is a DBCS (Double Byte Character Set)
+    ///
+    /// IronXL: each argument can be a range or an array, as for SEARCH. Then the result is an
+    /// array with one position for each element, in the broadcast shape of the arguments.
     pub(crate) fn fn_find(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() < 2 || args.len() > 3 {
-            return CalcResult::new_args_number_error(cell);
-        }
-        let find_text = match self.get_string(&args[0], cell) {
-            Ok(s) => s,
-            Err(s) => return s,
-        };
-        let within_text = match self.get_string(&args[1], cell) {
-            Ok(s) => s,
-            Err(s) => return s,
-        };
-        let start_num = if args.len() == 3 {
-            match self.get_number(&args[2], cell) {
-                Ok(s) => s.floor(),
-                Err(s) => return s,
-            }
-        } else {
-            1.0
-        };
-
-        if start_num < 1.0 {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Start num must be >= 1".to_string(),
-            };
-        }
-        let start_num = start_num as usize;
-
-        if start_num > within_text.len() {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Start num greater than length".to_string(),
-            };
-        }
-        if let Some(s) = find(&find_text, &within_text, start_num) {
-            CalcResult::Number(s as f64)
-        } else {
-            CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "Text not found".to_string(),
-            }
-        }
+        self.text_position(args, cell, find)
     }
 
     /// Same API as FIND but:
@@ -481,6 +465,18 @@ impl<'a> Model<'a> {
     /// array. Then the result is an array with one position for each element, in the broadcast
     /// shape of the arguments, as LEFT, RIGHT and MID give. Scalar arguments give one value.
     pub(crate) fn fn_search(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.text_position(args, cell, search_ignoring_case)
+    }
+
+    /// IronXL: FIND and SEARCH with the match rule `text_match`. Each argument can be a range or
+    /// an array. Then the result is an array with one position for each element, in the broadcast
+    /// shape of the arguments. Scalar arguments give one value, and each error keeps its message.
+    fn text_position(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        text_match: TextMatch,
+    ) -> CalcResult {
         if args.len() < 2 || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);
         }
@@ -502,11 +498,12 @@ impl<'a> Model<'a> {
         };
         let model: &Model = self;
         let compute = |i, j| {
-            search_element(
+            position_element(
                 model,
                 find_text.elem(i, j),
                 within_text.elem(i, j),
                 start_num.elem(i, j),
+                text_match,
             )
         };
         let operands = [&find_text, &within_text, &start_num];
@@ -517,7 +514,9 @@ impl<'a> Model<'a> {
                 Err((error, message)) => CalcResult::new_error(error, cell, message.to_string()),
             };
         }
-        broadcast_text(cell, &operands, |i, j| {
+        // An array argument gives an array, also of one element, as in Excel.
+        let (rows, cols) = broadcast_shape(&operands);
+        broadcast_array(rows, cols, |i, j| {
             compute(i, j)
                 .map(ArrayNode::Number)
                 .map_err(|(error, _)| error)

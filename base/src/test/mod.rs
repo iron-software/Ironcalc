@@ -129,6 +129,7 @@ mod test_floor;
 mod test_fn_bycol_byrow;
 mod test_fn_datevalue_timevalue;
 mod test_fn_drop_take;
+mod test_fn_find_arrays;
 mod test_fn_fv;
 mod test_fn_is_functions_arrays;
 mod test_fn_isnumber_arrays;
