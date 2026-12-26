@@ -70,8 +70,10 @@ impl<'a> Model<'a> {
         if !hidden {
             return Ok(CellTableStatus::Normal);
         }
-        // The row is hidden we need to know if the table has filters
-        if self.get_table_for_cell(sheet_index, row, column) {
+        // The row is hidden we need to know if a filter of the sheet hides it, or if the table has filters
+        if self.filtered_rows.contains(&(sheet_index, row))
+            || self.get_table_for_cell(sheet_index, row, column)
+        {
             Ok(CellTableStatus::Filtered)
         } else {
             Ok(CellTableStatus::Hidden)

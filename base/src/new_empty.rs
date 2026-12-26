@@ -747,6 +747,7 @@ impl<'a> Model<'a> {
             cf_cache: HashMap::new(),
             date_system: DateSystem::default(),
             read_only: false,
+            filtered_rows: HashSet::new(),
         };
         model.parse_formulas();
         model.evaluate_conditional_formatting();
