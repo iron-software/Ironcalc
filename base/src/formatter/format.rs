@@ -2203,49 +2203,11 @@ pub(crate) fn parse_formatted_number_with_date_system(
     current_year: Option<i32>,
 ) -> Result<(f64, Option<String>), String> {
     let value = original.trim();
-    let scientific_format = "0.00E+00";
 
-    let symbols = &locale.numbers.symbols;
-    let decimal_separator = symbols.decimal.chars().next().unwrap_or('.');
-    let group_separator = symbols.group.chars().next().unwrap_or(',');
-
-    // Check if it is a percentage
-    if value.ends_with('%') {
-        return parse_percent(value, locale).map(|(f, format)| (f, Some(format)));
-    }
-
-    // check if it is a currency in currencies
-    for currency in currencies {
-        if let Some(p) = value.strip_prefix(&format!("-{currency}")) {
-            let (f, options) = parse_number(p.trim(), decimal_separator, group_separator)?;
-            if options.is_scientific {
-                return Ok((f, Some(scientific_format.to_string())));
-            }
-            if options.decimal_digits > 0 {
-                return Ok((-f, Some(format!("{currency}#,##0.00"))));
-            }
-            return Ok((-f, Some(format!("{currency}#,##0"))));
-        } else if let Some(p) = value.strip_prefix(currency) {
-            let (f, options) = parse_number(p.trim(), decimal_separator, group_separator)?;
-            if options.is_scientific {
-                return Ok((f, Some(scientific_format.to_string())));
-            }
-            if options.decimal_digits > 0 {
-                return Ok((f, Some(format!("{currency}#,##0.00"))));
-            }
-            return Ok((f, Some(format!("{currency}#,##0"))));
-        } else if let Some(p) = value.strip_suffix(currency) {
-            let (f, options) = parse_number(p.trim(), decimal_separator, group_separator)?;
-            if options.is_scientific {
-                return Ok((f, Some(scientific_format.to_string())));
-            }
-            if options.decimal_digits > 0 {
-                let currency_format = &format!("#,##0.00{currency}");
-                return Ok((f, Some(currency_format.to_string())));
-            }
-            let currency_format = &format!("#,##0{currency}");
-            return Ok((f, Some(currency_format.to_string())));
-        }
+    // IronXL: a percent or a currency, then a date, a time, a date and a time, and lastly a
+    // number. The rule for a number in parentheses reads the same percent, currency and number.
+    if let Some(result) = parse_percent_or_currency(value, currencies, locale) {
+        return result;
     }
 
     // check if it is a date. IronXL: read the date from the trimmed value, as Excel does
@@ -2264,9 +2226,123 @@ pub(crate) fn parse_formatted_number_with_date_system(
     }
 
     // Lastly we check if it is a number
+    parse_plain_number(value, locale)
+}
+
+/// IronXL: reads a number text in one pair of parentheses as the negative number, as Excel 16.0
+/// does: `(5)` gives -5. White space before and after the parentheses is read. The text in the
+/// parentheses is a percent, a currency or a number of `parse_formatted_number_with_date_system`,
+/// with group separators, a decimal point and an exponent: `(1,234.5)`, `($5)`, `(5%)` and `(1E3)`.
+/// A sign before the first digit, a missing parenthesis, and a date or a time in the parentheses
+/// give an error: `(-5)`, `-(5)`, `(5` and `(2024-01-10)`.
+///
+/// The text-to-number cast of an operator, a number argument and an array element, and `VALUE`,
+/// use this rule after the shared parse fails. Typed cell input and the criteria do not use it.
+pub(crate) fn parse_number_in_parentheses(
+    original: &str,
+    currencies: &[&str],
+    locale: &Locale,
+) -> Result<f64, String> {
+    let error = || "Not a number in parentheses".to_string();
+    let inner = text_in_parentheses(original).ok_or_else(error)?;
+    if inner
+        .chars()
+        .take_while(|c| !c.is_ascii_digit())
+        .any(|c| c == '-' || c == '+')
+    {
+        return Err(error());
+    }
+    let (f, _) = match parse_percent_or_currency(inner, currencies, locale) {
+        Some(result) => result?,
+        None => parse_plain_number(inner, locale)?,
+    };
+    // 0.0 - f, not -f, so (0) gives 0 and not -0.
+    Ok(0.0 - f)
+}
+
+/// IronXL: true when `value`, without the white space before and after it, starts with `(` and
+/// ends with `)`, such as `(5)` or ` (abc) `.
+pub(crate) fn is_in_parentheses(value: &str) -> bool {
+    text_in_parentheses(value).is_some()
+}
+
+/// IronXL: the text between `(` at the start and `)` at the end of `value`, without the white space
+/// before and after `value`. `None` when a parenthesis is missing.
+fn text_in_parentheses(value: &str) -> Option<&str> {
+    value
+        .trim()
+        .strip_prefix('(')
+        .and_then(|text| text.strip_suffix(')'))
+}
+
+/// IronXL: reads a percent text or a currency text of `currencies`, as
+/// `parse_formatted_number_with_date_system` does. `None` when the text has no `%` at its end and
+/// no currency symbol at its start or end.
+fn parse_percent_or_currency(
+    value: &str,
+    currencies: &[&str],
+    locale: &Locale,
+) -> Option<Result<(f64, Option<String>), String>> {
+    let scientific_format = "0.00E+00";
+
+    let symbols = &locale.numbers.symbols;
+    let decimal_separator = symbols.decimal.chars().next().unwrap_or('.');
+    let group_separator = symbols.group.chars().next().unwrap_or(',');
+
+    // Check if it is a percentage
+    if value.ends_with('%') {
+        return Some(parse_percent(value, locale).map(|(f, format)| (f, Some(format))));
+    }
+
+    // check if it is a currency in currencies
+    let parse = |p: &str| parse_number(p.trim(), decimal_separator, group_separator);
+    for currency in currencies {
+        if let Some(p) = value.strip_prefix(&format!("-{currency}")) {
+            return Some(parse(p).map(|(f, options)| {
+                if options.is_scientific {
+                    return (f, Some(scientific_format.to_string()));
+                }
+                if options.decimal_digits > 0 {
+                    return (-f, Some(format!("{currency}#,##0.00")));
+                }
+                (-f, Some(format!("{currency}#,##0")))
+            }));
+        } else if let Some(p) = value.strip_prefix(currency) {
+            return Some(parse(p).map(|(f, options)| {
+                if options.is_scientific {
+                    return (f, Some(scientific_format.to_string()));
+                }
+                if options.decimal_digits > 0 {
+                    return (f, Some(format!("{currency}#,##0.00")));
+                }
+                (f, Some(format!("{currency}#,##0")))
+            }));
+        } else if let Some(p) = value.strip_suffix(currency) {
+            return Some(parse(p).map(|(f, options)| {
+                if options.is_scientific {
+                    return (f, Some(scientific_format.to_string()));
+                }
+                if options.decimal_digits > 0 {
+                    let currency_format = &format!("#,##0.00{currency}");
+                    return (f, Some(currency_format.to_string()));
+                }
+                let currency_format = &format!("#,##0{currency}");
+                (f, Some(currency_format.to_string()))
+            }));
+        }
+    }
+    None
+}
+
+/// IronXL: reads a number text with group separators, a decimal point and an exponent of `locale`,
+/// as `parse_formatted_number_with_date_system` does, and guesses its format.
+fn parse_plain_number(value: &str, locale: &Locale) -> Result<(f64, Option<String>), String> {
+    let symbols = &locale.numbers.symbols;
+    let decimal_separator = symbols.decimal.chars().next().unwrap_or('.');
+    let group_separator = symbols.group.chars().next().unwrap_or(',');
     let (f, options) = parse_number(value, decimal_separator, group_separator)?;
     if options.is_scientific {
-        return Ok((f, Some(scientific_format.to_string())));
+        return Ok((f, Some("0.00E+00".to_string())));
     }
     if options.has_commas {
         if options.decimal_digits > 0 {

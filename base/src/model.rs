@@ -39,6 +39,7 @@ use crate::{
 
 use crate::case_fold::same_folded;
 use crate::formatter::dates::DateSystem;
+use crate::formatter::format::is_in_parentheses;
 use crate::precedents::PrecedentWalk;
 use crate::{cf_types::CfCellResult, tz::Tz};
 
@@ -527,7 +528,11 @@ impl<'a> Model<'a> {
                 Some(stripped)
             }
         } else if let Some(stripped) = value.strip_prefix(['+', '-']) {
-            if stripped.is_empty() || self.cast_number(stripped).is_some() {
+            // IronXL: the cast reads a number text in parentheses, such as `(5)`, but typed `-(5)`
+            // and `+(5)` stay formulas, as before that rule.
+            if stripped.is_empty()
+                || (self.cast_number(stripped).is_some() && !is_in_parentheses(stripped))
+            {
                 None
             } else {
                 Some(value)

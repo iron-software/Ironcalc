@@ -7,6 +7,7 @@ mod test_binary_search;
 mod test_case_fold;
 mod test_cast_date_leading_white_space;
 mod test_cast_non_finite_text;
+mod test_cast_number_in_parentheses;
 mod test_cast_number_text_range;
 mod test_ceiling_floor;
 mod test_cell;

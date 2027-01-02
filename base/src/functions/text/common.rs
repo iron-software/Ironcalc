@@ -10,7 +10,7 @@ use crate::{
     },
     formatter::format::{
         format_text, format_text_number, is_refused_text_function_code, is_text_too_long,
-        parse_formatted_number_with_date_system, text_function_code,
+        parse_formatted_number_with_date_system, parse_number_in_parentheses, text_function_code,
     },
     functions::{
         text::util::{substitute, text_after, text_before, Case},
@@ -1302,7 +1302,7 @@ impl<'a> Model<'a> {
 
     /// IronXL: the number of a text for VALUE, through the shared text-to-number parse of a date,
     /// a time, a date and time, a percent, a currency, or a number, in the date system of the
-    /// workbook. `None` when the text is not a number.
+    /// workbook, then the rule for a number in parentheses. `None` when the text is not a number.
     fn value_of_text(&self, text: &str) -> Option<f64> {
         let currencies = vec!["$", "€"];
         parse_formatted_number_with_date_system(
@@ -1312,8 +1312,12 @@ impl<'a> Model<'a> {
             self.date_system,
             self.current_year(),
         )
+        .map(|(value, _)| value)
+        // IronXL: a number text in one pair of parentheses is the negative number, as Excel reads
+        // it: `=VALUE("(5)")` gives -5.
+        .or_else(|_| parse_number_in_parentheses(text, &currencies, self.locale))
         .ok()
-        .and_then(|(value, _)| self.number_text_in_locale_range(text, value))
+        .and_then(|value| self.number_text_in_locale_range(text, value))
     }
 
     /// IronXL: VALUE of each element of an array or a range, in its shape. Each element uses the

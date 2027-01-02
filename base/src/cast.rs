@@ -9,6 +9,7 @@ use crate::{
         dates::year_of_serial,
         format::{
             is_date_or_time_with_leading_white_space, parse_formatted_number_with_date_system,
+            parse_number_in_parentheses,
         },
     },
     model::Model,
@@ -120,7 +121,9 @@ impl<'a> Model<'a> {
                 ) {
                     return Some(v);
                 }
-                None
+                // IronXL: a number text in one pair of parentheses is the negative number, as
+                // Excel reads it: `="(5)"+0` gives -5.
+                parse_number_in_parentheses(s, &currencies, self.locale).ok()
             }
         }
     }
