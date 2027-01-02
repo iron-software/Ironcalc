@@ -136,7 +136,9 @@ fn test_time_function_precision_edge_cases() {
         ("B3", "=MINUTE(999.75)"),    // Multiple days, extract minute
         // Boundary conditions at rollover points
         ("C1", "=TIME(24,60,60)"), // Should normalize to next day (00:01:00)
-        ("C2", "=HOUR(0.999999999)"), // Almost 24 hours should be 23
+        // IronXL: Excel rounds to the nearest second first, so almost 24 hours is 0:00:00
+        // of the next day (IronXL ADR 043).
+        ("C2", "=HOUR(0.999999999)"),   // Almost 24 hours gives 0
         ("C3", "=MINUTE(0.999999999)"), // Almost 24 hours, extract minutes
         ("C4", "=SECOND(0.999999999)"), // Almost 24 hours, extract seconds
         // Precision at boundaries
@@ -152,7 +154,9 @@ fn test_time_function_precision_edge_cases() {
 
     // Boundary normalization
     assert_eq!(model._get_text("C1"), *"0.042361111"); // 24:60:60 = 01:01:00 (normalized)
-    assert_eq!(model._get_text("C2"), *"23"); // Almost 24 hours = 23:xx:xx
+    assert_eq!(model._get_text("C2"), *"0"); // Almost 24 hours = 00:00:00 of the next day
+    assert_eq!(model._get_text("C3"), *"0");
+    assert_eq!(model._get_text("C4"), *"0");
 
     // High precision should be handled correctly
     let result_d1 = model._get_text("D1").parse::<f64>().unwrap();
@@ -316,8 +320,9 @@ fn test_time_component_extraction_comprehensive() {
     );
 
     // Test precision at boundaries
+    // IronXL: 0.041666666 is 3599.99994 seconds; Excel rounds it to 1:00:00 (IronXL ADR 043).
     let (hour, _, _) = test_component_extraction("0.041666666"); // Just under 1:00 AM
-    assert_eq!(hour, "0");
+    assert_eq!(hour, "1");
 
     let (hour, _, _) = test_component_extraction("0.041666667"); // Exactly 1:00 AM
     assert_eq!(hour, "1");
@@ -513,9 +518,13 @@ fn test_performance_stress_with_extreme_values() {
         ("A2", "=TIME(0, 2147483647, 0)"), // Max i32 minutes
         ("A3", "=TIME(0, 0, 2147483647)"), // Max i32 seconds
         // Component extraction with extreme day values
-        ("B1", "=HOUR(1e15)"), // Very large day number
-        ("B2", "=MINUTE(1e15)"),
-        ("B3", "=SECOND(1e15)"),
+        ("B1", "=HOUR(2958465.75)"), // The last day, 31 December 9999
+        ("B2", "=MINUTE(2958465.75)"),
+        ("B3", "=SECOND(2958465.75)"),
+        // IronXL: a day after 31 December 9999 gives #NUM!, as in Excel (IronXL ADR 043).
+        ("B4", "=HOUR(1e15)"), // Very large day number
+        ("B5", "=MINUTE(1e15)"),
+        ("B6", "=SECOND(1e15)"),
         // Edge of floating point precision
         ("C1", "=HOUR(1.7976931348623157e+308)"), // Near max f64
         ("C2", "=HOUR(2.2250738585072014e-308)"), // Near min positive f64
@@ -533,6 +542,10 @@ fn test_performance_stress_with_extreme_values() {
             result != *"#ERROR!" && result != *"#NUM!" && result != *"#VALUE!",
             "Cell {cell} should not error with extreme values: {result}",
         );
+    }
+
+    for cell in ["B4", "B5", "B6"] {
+        assert_eq!(model._get_text(cell), *"#NUM!", "Cell {cell}");
     }
 
     // Results should be mathematically valid

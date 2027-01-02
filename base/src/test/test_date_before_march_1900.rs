@@ -2,7 +2,9 @@
 
 // IronXL: the date functions read a 1900 serial before 1 March 1900 as Excel and IronXL ADR 029
 // read it. Serial 1 is 1 January 1900, and serial 60 is the fictional 29 February 1900, which
-// reads as 28 February 1900. The weekday is the weekday of Excel: serial 1 is a Sunday.
+// most functions read as 28 February 1900. YEAR, MONTH, DAY and WEEKDAY read serial 60 as
+// 29 February 1900 and serial 0 as January 0, 1900, as Excel does (IronXL ADR 043). The weekday
+// is the weekday of Excel: serial 1 is a Sunday.
 
 use crate::cell::CellValue;
 use crate::model::Model;
@@ -78,7 +80,7 @@ fn date_parts_of_a_serial() {
             ("A3", "=YEAR(1)", n(1900.0)),
             ("A4", "=DAY(59)", n(28.0)),
             ("A5", "=MONTH(59)", n(2.0)),
-            ("A6", "=DAY(60)", n(28.0)),
+            ("A6", "=DAY(60)", n(29.0)),
             ("A7", "=MONTH(60)", n(2.0)),
             ("A8", "=DAY(61)", n(1.0)),
             ("A9", "=MONTH(61)", n(3.0)),
@@ -86,7 +88,7 @@ fn date_parts_of_a_serial() {
             ("A11", "=EOMONTH(1,0)", n(31.0)),
             // The last day of February 1900 is the fictional 29 February, as in Excel.
             ("A12", "=EOMONTH(1,1)", n(60.0)),
-            ("A13", "=DAY(0)", s("#NUM!")),
+            ("A13", "=DAY(0)", n(0.0)),
             ("A14", "=DATEDIF(1,61,\"d\")", n(60.0)),
             ("A15", "=DATEDIF(1,32,\"m\")", n(1.0)),
             ("A16", "=DATEDIF(1,367,\"y\")", n(1.0)),
@@ -144,7 +146,7 @@ fn weekday_of_excel() {
             ("A3", "=WEEKDAY(59)", n(3.0)),
             ("A4", "=WEEKDAY(60)", n(4.0)),
             ("A5", "=WEEKDAY(61)", n(5.0)),
-            ("A6", "=WEEKDAY(0)", s("#NUM!")),
+            ("A6", "=WEEKDAY(0)", n(7.0)),
             ("A7", "=WEEKNUM(7)", n(1.0)),
             ("A8", "=WEEKNUM(8)", n(2.0)),
             ("A9", "=WEEKNUM(1,2)", n(1.0)),

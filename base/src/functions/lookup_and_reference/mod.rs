@@ -23,6 +23,14 @@ mod trimrange;
 mod wrapcols_wraprows;
 mod xmatch;
 
+/// IronXL: the numbers from `first` to `last`, one array element each, for `ROW` and `COLUMN` of a
+/// reference.
+fn index_vector(first: i32, last: i32) -> Vec<ArrayNode> {
+    (first..=last)
+        .map(|n| ArrayNode::Number(n as f64))
+        .collect()
+}
+
 /// Converts a single array element into a scalar [`CalcResult`].
 pub(super) fn array_node_to_calc_result(node: &ArrayNode, cell: CellReferenceIndex) -> CalcResult {
     match node {
@@ -774,6 +782,8 @@ impl<'a> Model<'a> {
     // ROW([reference])
     // If reference is not present returns the row of the present cell.
     // Otherwise returns the row number of reference
+    // IronXL: a reference of more than one row gives a column array with the number of each row,
+    // top to bottom, as in Excel. One row gives one number.
     pub(crate) fn fn_row(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 1 {
             return CalcResult::new_args_number_error(cell);
@@ -782,7 +792,13 @@ impl<'a> Model<'a> {
             return CalcResult::Number(cell.row as f64);
         }
         match self.get_reference(&args[0], cell) {
-            Ok(c) => CalcResult::Number(c.left.row as f64),
+            Ok(range) => {
+                let numbers = index_vector(range.left.row, range.right.row);
+                if numbers.len() == 1 {
+                    return CalcResult::Number(range.left.row as f64);
+                }
+                CalcResult::Array(numbers.into_iter().map(|row| vec![row]).collect())
+            }
             Err(s) => s,
         }
     }
@@ -802,6 +818,8 @@ impl<'a> Model<'a> {
     // COLUMN([reference])
     // If reference is not present returns the column of the present cell.
     // Otherwise returns the column number of reference
+    // IronXL: a reference of more than one column gives a row array with the number of each column,
+    // left to right, as in Excel. One column gives one number.
     pub(crate) fn fn_column(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 1 {
             return CalcResult::new_args_number_error(cell);
@@ -811,7 +829,13 @@ impl<'a> Model<'a> {
         }
 
         match self.get_reference(&args[0], cell) {
-            Ok(range) => CalcResult::Number(range.left.column as f64),
+            Ok(range) => {
+                let numbers = index_vector(range.left.column, range.right.column);
+                if numbers.len() == 1 {
+                    return CalcResult::Number(range.left.column as f64);
+                }
+                CalcResult::Array(vec![numbers])
+            }
             Err(s) => s,
         }
     }

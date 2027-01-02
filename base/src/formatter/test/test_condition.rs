@@ -155,3 +155,63 @@ fn too_many_h() {
     assert!(matches!(token, Token::ILLEGAL));
     assert!(matches!(lexer.next_token(), Token::EOF));
 }
+
+// IronXL: a condition with no number, or with only white space after the comparator, has the
+// limit 0, as Excel 16.0 reads `[<]0` and `[< ]0`.
+#[test]
+fn condition_without_a_number_has_the_limit_zero() {
+    let cases = [
+        ("[<]", Compare::LessThan),
+        ("[<=]", Compare::LessOrEqualThan),
+        ("[>]", Compare::GreaterThan),
+        ("[>=]", Compare::GreaterOrEqualThan),
+        ("[=]", Compare::Equal),
+        ("[<>]", Compare::NotEqual),
+        ("[< ]", Compare::LessThan),
+        ("[<=  ]", Compare::LessOrEqualThan),
+        ("[<> ]", Compare::NotEqual),
+    ];
+    for (code, compare) in cases {
+        let mut lexer = Lexer::new(code);
+        let token = lexer.next_token();
+        assert!(
+            matches!(token, Token::Condition(found, limit) if found == compare && limit == 0.0),
+            "{code}"
+        );
+        assert!(matches!(lexer.next_token(), Token::EOF), "{code}");
+    }
+}
+
+#[test]
+fn condition_with_white_space_before_a_number_is_invalid() {
+    for code in ["[< 5]", "[<= -1]", "[< x]", "[<5 ]"] {
+        let mut lexer = Lexer::new(code);
+        assert!(matches!(lexer.next_token(), Token::ILLEGAL), "{code}");
+    }
+}
+
+#[test]
+fn condition_holds_for_negative_values_only() {
+    assert!(Compare::LessThan.holds_for_negative_values_only(0.0));
+    assert!(Compare::LessThan.holds_for_negative_values_only(-1.0));
+    assert!(!Compare::LessThan.holds_for_negative_values_only(0.5));
+    assert!(!Compare::LessOrEqualThan.holds_for_negative_values_only(0.0));
+    assert!(Compare::LessOrEqualThan.holds_for_negative_values_only(-1.0));
+    assert!(Compare::Equal.holds_for_negative_values_only(-6.0));
+    assert!(!Compare::Equal.holds_for_negative_values_only(0.0));
+    assert!(!Compare::GreaterThan.holds_for_negative_values_only(-10.0));
+    assert!(!Compare::GreaterOrEqualThan.holds_for_negative_values_only(-10.0));
+    assert!(!Compare::NotEqual.holds_for_negative_values_only(-6.0));
+}
+
+#[test]
+fn condition_drops_the_sign_when_not_met() {
+    assert!(Compare::GreaterThan.drops_the_sign_when_not_met(0.0));
+    assert!(Compare::GreaterOrEqualThan.drops_the_sign_when_not_met(0.0));
+    assert!(Compare::LessThan.drops_the_sign_when_not_met(-10.0));
+    assert!(Compare::LessOrEqualThan.drops_the_sign_when_not_met(-1.0));
+    assert!(Compare::NotEqual.drops_the_sign_when_not_met(-6.0));
+    assert!(!Compare::Equal.drops_the_sign_when_not_met(0.0));
+    assert!(!Compare::GreaterThan.drops_the_sign_when_not_met(1.0));
+    assert!(!Compare::LessThan.drops_the_sign_when_not_met(5.0));
+}

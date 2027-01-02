@@ -24,14 +24,21 @@ fn multi_sheet_ref() {
 }
 
 #[test]
-fn implicit_intersection() {
+fn a_range_gives_the_formula_of_each_cell() {
+    // IronXL: FORMULATEXT reads its argument as one value, so a range runs it once for each
+    // cell, and the result spills.
     let mut model = new_empty_model();
+    model._set("C1", "=1+1");
+    model._set("C2", "=2");
+    model._set("F1", "=3");
     model._set("A1", "=FORMULATEXT(C1:C2)");
-    model._set("A2", "=FORMULATEXT(D1:E1)");
+    model._set("A4", "=FORMULATEXT(F1:G1)");
     model.evaluate();
 
-    assert_eq!(model._get_text("A1"), *"#N/IMPL!");
-    assert_eq!(model._get_text("A2"), *"#N/IMPL!");
+    assert_eq!(model._get_text("A1"), *"=1+1");
+    assert_eq!(model._get_text("A2"), *"=2");
+    assert_eq!(model._get_text("A4"), *"=3");
+    assert_eq!(model._get_text("B4"), *"#N/A");
 }
 
 #[test]

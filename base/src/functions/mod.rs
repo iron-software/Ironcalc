@@ -17,6 +17,7 @@ mod logical;
 mod lookup_and_reference;
 mod macros;
 mod math_and_trigonometry;
+pub(crate) mod scalar_lift;
 mod spill_functions;
 mod statistical;
 mod subtotal;
@@ -2312,6 +2313,22 @@ impl<'a> Model<'a> {
                 None => CalcResult::new_error(Error::REF, cell, "Sheet not found".to_string()),
             };
         }
+        // IronXL: a scalar argument that is an array or a multi-cell range runs the function once
+        // for each element.
+        if let Some(result) = self.lift_scalar_arguments(kind, args, cell) {
+            return result;
+        }
+        self.call_function(kind, args, cell)
+    }
+
+    /// Calls the function `kind` with the nodes `args`, without the lift of
+    /// [`Model::lift_scalar_arguments`].
+    pub(crate) fn call_function(
+        &mut self,
+        kind: &Function,
+        args: &[Node],
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
         match kind {
             Function::And => self.fn_and(args, cell),
             Function::False => self.fn_false(args, cell),

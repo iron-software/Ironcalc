@@ -49,6 +49,49 @@ fn excel_serial_to_ymd(serial: i64, date_system: DateSystem) -> Option<(i32, u32
     Some((date.year(), date.month(), date.day()))
 }
 
+/// IronXL: a serial number rounded to the nearest second, with its date parts, as YEAR, MONTH,
+/// DAY, WEEKDAY, HOUR, MINUTE and SECOND of Excel read it (IronXL ADR 043).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SerialParts {
+    /// The serial number of the day, after the rounding.
+    serial: i64,
+    year: i32,
+    month: u32,
+    day: u32,
+    /// The second of the day, `0..86_400`, after the rounding.
+    second_of_day: i64,
+}
+
+/// IronXL: rounds the fraction of the day of `value` to the nearest second, with a carry to the
+/// next day, and gives the parts of the result. Excel rounds before it takes a part, so
+/// `43830.999999` is 1 January 2020 at 00:00:00. In the 1900 date system, serial 0 is
+/// January 0, 1900 and serial 60 is 29 February 1900. A negative value or a rounded serial after
+/// 31 December 9999 gives `Error::NUM`.
+///
+/// The rounding uses the fraction of the day, not the whole serial number, so the half second
+/// of `0.5/86400` rounds up and `43832+0.5/86400`, a little below the half second in `f64`,
+/// rounds down, as in Excel.
+fn serial_parts(value: f64, date_system: DateSystem) -> Result<SerialParts, Error> {
+    if value < 0.0 {
+        return Err(Error::NUM);
+    }
+    let whole_days = value.floor();
+    let mut serial = whole_days as i64;
+    let mut second_of_day = ((value - whole_days) * SECONDS_PER_DAY_F64).round() as i64;
+    if second_of_day == SECONDS_PER_DAY as i64 {
+        serial += 1;
+        second_of_day = 0;
+    }
+    let (year, month, day) = excel_serial_to_ymd(serial, date_system).ok_or(Error::NUM)?;
+    Ok(SerialParts {
+        serial,
+        year,
+        month,
+        day,
+        second_of_day,
+    })
+}
+
 // Converts a raw numeric argument to a date serial (date part) for DAYS360,
 // rounding the time-of-day to the nearest second before discarding it. Excel
 // rolls e.g. 46000.999999 up to 46001 when extracting the date part.
@@ -129,31 +172,28 @@ fn is_feb29_between_consecutive_years(start: chrono::NaiveDate, end: chrono::Nai
 // functions (DAY, MONTH, YEAR, HOUR, MINUTE, SECOND).
 // ---------------------------------------------------------------------------
 
-// Generate DAY / MONTH / YEAR helpers – simply convert the serial number to a
-// NaiveDate and return the requested component as a number.
+// Generate DAY / MONTH / YEAR helpers – round the serial number to the nearest
+// second and return the requested part as a number (IronXL ADR 043).
 macro_rules! date_part_fn {
-    ($name:ident, $method:ident) => {
+    ($name:ident, $part:ident) => {
         pub(crate) fn $name(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
             if args.len() != 1 {
                 return CalcResult::new_args_number_error(cell);
             }
-            // Convert the serial number to a NaiveDate and return the requested
-            // component. Broadcasts element-wise over ranges/arrays. Uses the free
-            // function from_excel_date to avoid borrowing self in the closure.
+            // Broadcasts element-wise over ranges/arrays. Uses the free function
+            // serial_parts to avoid borrowing self in the closure.
             let date_system = self.date_system;
             self.apply_number_unary(&args[0], cell, |f| {
-                match from_excel_date(f.floor() as i64, date_system) {
-                    Ok(date) => Ok(date.$method() as f64),
-                    Err(_) => Err(Error::NUM),
-                }
+                serial_parts(f, date_system).map(|parts| parts.$part as f64)
             })
         }
     };
 }
 
 // Generate HOUR / MINUTE / SECOND helpers – extract the desired component from
-// a day-fraction value. We pass an extraction closure so each helper can keep
-// its own formula while sharing the surrounding boilerplate.
+// the second of the day, after the rounding to the nearest second (IronXL ADR 043).
+// We pass an extraction closure so each helper can keep its own formula while
+// sharing the surrounding boilerplate.
 macro_rules! time_part_fn {
     ($name:ident, $extract:expr) => {
         pub(crate) fn $name(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
@@ -164,14 +204,14 @@ macro_rules! time_part_fn {
                 Ok(v) => v,
                 Err(e) => return e,
             };
-            if value < 0.0 {
-                return CalcResult::Error {
-                    error: Error::NUM,
+            match serial_parts(value, self.date_system) {
+                Ok(parts) => CalcResult::Number(($extract)(parts.second_of_day)),
+                Err(error) => CalcResult::Error {
+                    error,
                     origin: cell,
                     message: "Invalid time".to_string(),
-                };
+                },
             }
-            CalcResult::Number(($extract)(value))
         }
     };
 }
@@ -192,7 +232,6 @@ use crate::formatter::format::parse_time;
 use crate::formatter::format::parse_two_part_date_text;
 use crate::formatter::format::parse_two_part_date_time_days;
 use crate::locale::Locale;
-use crate::number_format::to_precision;
 use crate::{
     calc_result::CalcResult,
     expressions::parser::{ArrayNode, Node},
@@ -1281,15 +1320,9 @@ impl<'a> Model<'a> {
     // Auto-generated TIME part helpers (HOUR / MINUTE / SECOND)
     // -----------------------------------------------------------------------
 
-    time_part_fn!(fn_hour, |v: f64| (v.rem_euclid(1.0) * 24.0).floor());
-    time_part_fn!(fn_minute, |v: f64| {
-        let total_seconds = (v.rem_euclid(1.0) * SECONDS_PER_DAY_F64).floor();
-        ((total_seconds / 60.0) as i64 % 60) as f64
-    });
-    time_part_fn!(fn_second, |v: f64| {
-        let total_seconds = to_precision(v.rem_euclid(1.0) * SECONDS_PER_DAY_F64, 15).floor();
-        (total_seconds as i64 % 60) as f64
-    });
+    time_part_fn!(fn_hour, |seconds: i64| (seconds / 3600) as f64);
+    time_part_fn!(fn_minute, |seconds: i64| (seconds / 60 % 60) as f64);
+    time_part_fn!(fn_second, |seconds: i64| (seconds % 60) as f64);
 
     pub(crate) fn fn_timevalue(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
@@ -1589,11 +1622,11 @@ impl<'a> Model<'a> {
         };
         // Broadcasts element-wise over a range/array date argument.
         let date_system = self.date_system;
-        self.apply_number_unary(&args[0], cell, move |serial| {
-            let serial = serial.floor() as i64;
-            from_excel_date(serial, date_system).map_err(|_| Error::NUM)?;
-            // IronXL: the weekday of Excel (IronXL ADR 043).
-            weekday_number(weekday_of_serial(serial, date_system), return_type)
+        self.apply_number_unary(&args[0], cell, move |value| {
+            // IronXL: round to the nearest second first, and read the weekday of Excel
+            // (IronXL ADR 043).
+            let parts = serial_parts(value, date_system)?;
+            weekday_number(weekday_of_serial(parts.serial, date_system), return_type)
         })
     }
 

@@ -33,7 +33,9 @@ fn a_condition_picks_the_number_section() {
         (-5.0, r#"[<0]"n"0;0"#, "n5"),
         (5.0, r#"[>3]"big"0;"small"0"#, "big5"),
         (2.0, r#"[>3]"big"0;"small"0"#, "small2"),
-        (-5.0, r#"[>3]"big"0;"small"0"#, "small5"),
+        // The second section follows a `>` condition with a limit above zero, so it keeps the
+        // sign, as Excel 16.0 shows -6 with `[>5]0;0` as `-6`.
+        (-5.0, r#"[>3]"big"0;"small"0"#, "-small5"),
         (5.0, r#"[>=1000]0.0,"K";0"#, "5"),
         (1500.0, r#"[>=1000]0.0,"K";0"#, "1.5K"),
         (-5.0, r#"[>=0]0;[<0]"n"0"#, "n5"),
@@ -50,7 +52,9 @@ fn a_condition_picks_the_third_section_when_no_condition_holds() {
         (50.0, r#"[>100]"big"0;[<10]"small"0;"mid"0"#, "mid50"),
         (500.0, r#"[>100]"big"0;[<10]"small"0;"mid"0"#, "big500"),
         (5.0, r#"[>100]"big"0;[<10]"small"0;"mid"0"#, "small5"),
-        (-5.0, r#"[>100]"big"0;[<10]"small"0;"mid"0"#, "small5"),
+        // `[<10]` holds for values of zero or above too, so its section keeps the sign, as Excel
+        // 16.0 shows -6 with `[>5]0;[<1]0` as `-6`.
+        (-5.0, r#"[>100]"big"0;[<10]"small"0;"mid"0"#, "-small5"),
         (-50.0, r#"[>100]"big"0;[<-100]"small"0;"mid"0"#, "-mid50"),
     ]);
 }
@@ -152,7 +156,9 @@ fn a_not_equal_condition_picks_the_section_and_keeps_the_sign() {
         (-3.0, "[<>5]0", "-3"),
         (-5.0, "[<0]0;0", "5"),
         (-5.0, r#"[>=0]0;[<0]"n"0"#, "n5"),
-        (-3.0, r#"[=5]"five";0"#, "3"),
+        // The second section follows an `=` condition, so it keeps the sign, as Excel 16.0 shows
+        // -6 with `[=0]"z";0` as `-6`.
+        (-3.0, r#"[=5]"five";0"#, "-3"),
     ]);
 }
 

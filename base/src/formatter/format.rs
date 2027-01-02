@@ -666,8 +666,9 @@ fn has_raw(part: &ParsePart) -> bool {
 enum NumberSection<'a> {
     /// The section, the value that it shows, and true when it is the only section for a number.
     Part(&'a ParsePart, f64, bool),
-    /// The code shows the General text of the value with its sign.
-    General,
+    /// The code shows the General text of this value: the value with its sign, or its absolute
+    /// value.
+    General(f64),
     /// No section applies to the value.
     Missing,
 }
@@ -678,27 +679,49 @@ enum NumberSection<'a> {
 /// keeps the sign. General for a code with no number section, so -1.5 with `@;@` shows `-1.5` on
 /// the cell path. General also for a code with one number section whose condition does not hold,
 /// for every comparator, as Excel 16.0 shows 2 with `[>3]#,##0.00` as `2`, -2 with `[>3]"x"0` as
-/// `-2`, and 5 with `[<>5]"x"0` as `5`. With no
-/// condition, a positive number uses the first section, a negative number the second with its
-/// absolute value, and zero the third; with two sections, zero uses the first. A condition such as
-/// `[>=1000]` picks the first or the second section when it holds, else the next section. In a
-/// code with a condition, the first and the second section show the absolute value, also when the
-/// code has one section, and the third section shows the value with its sign, as Excel 16.0 shows
-/// -5 with `[<0]"n"0;0` as `n5` and -1 with `[<-2]"lo";[>2]"hi";0` as `-1`. A first or second
-/// section with a `<>` condition shows the value with its sign, as Excel 16.0 shows -3 with
-/// `[=5]"five";[<>5]0` as `-3`. A first or second
-/// section without a condition holds for a value of zero or above, and for a negative value; the
-/// second holds for every value when no section follows. Missing when no section applies, as for 2
-/// with `[>3]0;[>10]0`.
+/// `-2`, and 5 with `[<>5]"x"0` as `5`. With no condition, a positive number uses the first
+/// section, a negative number the second with its absolute value, and zero the third; with two
+/// sections, zero uses the first. A condition such as `[>=1000]` picks the first or the second
+/// section when it holds, else the next section. A first or second section without a condition
+/// holds for a value of zero or above, and for a negative value; the second holds for every value
+/// when no section follows. Missing when no section applies, as for 2 with `[>3]0;[>10]0`.
+///
+/// The sign in a code with a condition, as Excel 16.0 shows it:
+/// - A section that its condition picks shows the absolute value when the condition holds for no
+///   value of zero or above (`Compare::holds_for_negative_values_only`), else the value with its
+///   sign. So -6 shows `6` with `[<0]0` and `[=-6]0`, and `-6` with `[<=0]0`, `[<0.5]0`, and
+///   `[<>5]0`.
+/// - The General text of a code with one number section whose condition does not hold, and a
+///   first or second section without a condition after a condition that does not hold, show the
+///   absolute value when that condition has a limit of zero or below and is not `=`
+///   (`Compare::drops_the_sign_when_not_met`), else the value with its sign. So -6 shows `6` with
+///   `[>0]0` and `[<>-6]0`, -5 shows `5` with `[>=0]0;0`, and -6 shows `-6` with `[>1]0`,
+///   `[=0]0`, `[=0]"z";0`, and `[>5]0;0`.
+/// - The third section shows the value with its sign, as -1 with `[<-2]"lo";[>2]"hi";0` shows `-1`.
+/// - A `[<=0]` condition does not hold for a negative value that its section shows as zero, as
+///   Excel 16.0 shows -0.4 with `[<=0]0` as `0.4`.
+/// - The only number section with a condition and no other part, as `[<]`, shows the General text
+///   of the value with its sign when the condition holds, and applies to no other value, as Excel
+///   16.0 shows -6 with `[<]` as `-6` and gives `#VALUE!` for 6.
 fn number_section(parts: &[ParsePart], value: f64) -> NumberSection<'_> {
     let numbers: Vec<&ParsePart> = parts.iter().take(3).filter(|p| !has_raw(p)).collect();
     let holds = |part: &ParsePart| {
-        part.condition()
-            .map(|(compare, limit)| compare.holds(value, *limit))
+        part.condition().map(|(compare, limit)| {
+            compare.holds(value, *limit)
+                && !(*compare == Compare::LessOrEqualThan
+                    && *limit == 0.0
+                    && value < 0.0
+                    && shows_zero(part, value))
+        })
     };
     let shown = |part: &ParsePart| match part.condition() {
-        Some((Compare::NotEqual, _)) => value,
-        _ => value.abs(),
+        Some((compare, limit)) if compare.holds_for_negative_values_only(*limit) => value.abs(),
+        _ => value,
+    };
+    // The value of a section or of the General text after the condition of `part` does not hold.
+    let after = |part: &ParsePart| match part.condition() {
+        Some((compare, limit)) if compare.drops_the_sign_when_not_met(*limit) => value.abs(),
+        _ => value,
     };
     match numbers[..] {
         [first, second, ref rest @ ..] => match (holds(first), holds(second)) {
@@ -710,24 +733,48 @@ fn number_section(parts: &[ParsePart], value: f64) -> NumberSection<'_> {
             (first_holds, second_holds) => {
                 if first_holds.unwrap_or(value >= 0.0) {
                     NumberSection::Part(first, shown(first), false)
-                } else if second_holds.unwrap_or(rest.is_empty() || value < 0.0) {
+                } else if second_holds == Some(true) {
                     NumberSection::Part(second, shown(second), false)
+                } else if second_holds.is_none() && (rest.is_empty() || value < 0.0) {
+                    // The first section has a condition that does not hold.
+                    NumberSection::Part(second, after(first), false)
                 } else {
                     third_section(rest, value)
                 }
             }
         },
-        // One section with a condition that holds shows the absolute value, or the value with its
-        // sign for `<>`.
         [only] => match holds(only) {
+            // The only section with a condition and no other part: the General text of the value
+            // with its sign, as Excel 16.0 shows -6 with `[<]` as `-6`.
+            Some(true) if is_empty_number_part(only) => NumberSection::General(value),
+            Some(false) if is_empty_number_part(only) => NumberSection::Missing,
             Some(true) => NumberSection::Part(only, shown(only), false),
-            // A condition that does not hold: the General text of the value with its sign.
-            Some(false) => NumberSection::General,
+            // A condition that does not hold: the General text.
+            Some(false) => NumberSection::General(after(only)),
             // One section without a condition serves every number.
             None => NumberSection::Part(only, value, true),
         },
         // No number section: the General text.
-        [] => NumberSection::General,
+        [] => NumberSection::General(value),
+    }
+}
+
+// IronXL: true when `part` is a number section with no part except its condition and its color,
+// as `[<]`.
+fn is_empty_number_part(part: &ParsePart) -> bool {
+    matches!(part, ParsePart::Number(p) if p.tokens.is_empty())
+}
+
+// IronXL: true when the number section `part` shows `value` as zero after the rounding to its
+// last digit, as `0` shows -0.4. A section with no digit placeholder, a scientific section, and a
+// section that is not a number section do not round to zero.
+fn shows_zero(part: &ParsePart, value: f64) -> bool {
+    match part {
+        ParsePart::Number(p) if !p.is_scientific && (p.digit_count > 0 || p.precision > 0) => {
+            let (whole, fraction) = shifted_digits(value, 2 * p.percent - 3 * p.comma, p.precision);
+            whole.is_empty() && fraction.is_empty()
+        }
+        _ => false,
     }
 }
 
@@ -802,15 +849,15 @@ fn format_number_with_general(
     }
     // IronXL: a condition picks the section, as `number_section` tells. A number does not use a
     // section with `@`, nor the fourth section. With no number section left, or with one number
-    // section whose condition does not hold, a number shows its General text with its sign, and
-    // the literal text of the section is not shown, as Excel 16.0 shows 0.5 with `"a"@` as `0.5`
+    // section whose condition does not hold, a number shows its General text, with the sign that
+    // `number_section` gives, and the literal text of the section is not shown, as Excel 16.0 shows 0.5 with `"a"@` as `0.5`
     // and 2 with `[>3]"x"0` as `2` in the cell and in `TEXT`. When no section applies to the
     // value, the code cannot show it.
     let (part, shown, only) = match number_section(&parts, value_original) {
         NumberSection::Part(part, shown, only) => (part, shown, only),
-        NumberSection::General => {
+        NumberSection::General(shown) => {
             return Formatted {
-                text: general_with_decimal(general(value_original), locale),
+                text: general_with_decimal(general(shown), locale),
                 color: None,
                 error: None,
             }

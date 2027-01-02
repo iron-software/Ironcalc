@@ -79,6 +79,26 @@ impl Compare {
             Compare::NotEqual => value != limit,
         }
     }
+
+    /// IronXL: whether the condition holds for no value of zero or above, as `[<0]`, `[<=-1]`,
+    /// and `[=-6]`. A section that such a condition picks shows the absolute value, as Excel 16.0
+    /// shows -6 with `[<0]0` as `6`. A section that another condition picks keeps the sign, as
+    /// Excel 16.0 shows -6 with `[<=0]0` and `[<0.5]0` as `-6`.
+    pub fn holds_for_negative_values_only(&self, limit: f64) -> bool {
+        match self {
+            Compare::LessThan => limit <= 0.0,
+            Compare::LessOrEqualThan | Compare::Equal => limit < 0.0,
+            Compare::GreaterThan | Compare::GreaterOrEqualThan | Compare::NotEqual => false,
+        }
+    }
+
+    /// IronXL: whether a value that does not meet the condition shows without its sign, in the
+    /// General text of a code with one number section or in a next section without a condition:
+    /// a limit of zero or below with each comparator except `=`. Excel 16.0 shows -6 with `[>0]0`
+    /// as `6`, -5 with `[<-10]0;0` as `5`, and -6 with `[=0]"z";0` and `[>5]0;0` as `-6`.
+    pub fn drops_the_sign_when_not_met(&self, limit: f64) -> bool {
+        *self != Compare::Equal && limit <= 0.0
+    }
 }
 
 impl Token {
@@ -329,7 +349,15 @@ impl Lexer {
             if self.read_next_char() == Some(']') {
                 return Some((cmp, v));
             }
-        } else if self.read_next_char() == Some(']') {
+            return None;
+        }
+        // IronXL: a condition with no number, or with only white space after the comparator, has
+        // the limit 0, as Excel 16.0 reads `[<]0` and `[< ]0` as `[<0]0`. White space and then a
+        // number, as `[< 5]`, does not parse.
+        while self.peek_char() == Some(' ') {
+            self.read_next_char();
+        }
+        if self.read_next_char() == Some(']') {
             return Some((cmp, 0.0));
         }
         None
