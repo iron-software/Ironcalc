@@ -22,7 +22,8 @@ use crate::{
 /// A branch argument to IF/IFERROR/IFNA: either a scalar (broadcast to all
 /// positions) or a 2-D array (indexed by position with size-1 broadcasting; a
 /// ragged out-of-range position → #N/A). See [`if_arg_at`].
-enum IfArg {
+/// IronXL: CHOOSE, IFS and SWITCH use it too, for their element-wise path.
+pub(crate) enum IfArg {
     Scalar(ArrayNode),
     Array(Vec<Vec<ArrayNode>>),
 }
@@ -38,7 +39,7 @@ fn if_arg_dims(arg: &IfArg) -> (usize, usize) {
 /// size-1 broadcasting rule: a scalar covers every position, a length-1
 /// dimension repeats its only element to cover the whole output extent, and a
 /// ragged mismatch (e.g. length 2 against an extent of 3) yields `#N/A`.
-fn if_arg_at(arg: &IfArg, row: usize, col: usize) -> ArrayNode {
+pub(crate) fn if_arg_at(arg: &IfArg, row: usize, col: usize) -> ArrayNode {
     match arg {
         IfArg::Scalar(node) => node.clone(),
         IfArg::Array(arr) => {
@@ -68,9 +69,16 @@ fn calc_result_to_array_node(result: CalcResult) -> ArrayNode {
     }
 }
 
+/// IronXL: the size of the output of an element-wise function: the largest number of rows and
+/// the largest number of columns of its arguments.
+pub(crate) fn if_args_dims<'x>(args: impl Iterator<Item = &'x IfArg>) -> (usize, usize) {
+    args.map(if_arg_dims)
+        .fold((1, 1), |(rows, cols), (r, c)| (rows.max(r), cols.max(c)))
+}
+
 /// Cast one element of a cond array to bool. Returns Err with the error node to
 /// place in the output when the element is itself an error or unparseable string.
-fn array_node_to_bool(node: &ArrayNode) -> Result<bool, ArrayNode> {
+pub(crate) fn array_node_to_bool(node: &ArrayNode) -> Result<bool, ArrayNode> {
     match node {
         ArrayNode::Boolean(b) => Ok(*b),
         ArrayNode::Number(n) => Ok(*n != 0.0),
@@ -92,6 +100,34 @@ fn array_node_to_bool(node: &ArrayNode) -> Result<bool, ArrayNode> {
 // ─────────────────────────────────────────────────────────────────────────────
 
 impl<'a> Model<'a> {
+    /// IronXL: the value of an argument of the element-wise path of IF, IFERROR, IFNA, CHOOSE,
+    /// IFS and SWITCH. A range gives the value of each cell, and an empty cell gives the number 0,
+    /// as in Excel: `=ISNUMBER(INDEX(IF({1;1},G1:G2),2,1))` is TRUE for an empty `G2`. An array
+    /// keeps its elements, also an empty element. Each other value is a scalar.
+    /// Spec: docs/adr/043-spreadsheet-processor-formula-evaluation.md#element-wise-if-choose-ifs-and-switch-of-a-range
+    pub(crate) fn element_wise_arg(&mut self, result: CalcResult) -> IfArg {
+        match result {
+            CalcResult::Range { left, right } => IfArg::Array(self.element_wise_range(left, right)),
+            CalcResult::Array(a) => IfArg::Array(a),
+            other => IfArg::Scalar(calc_result_to_array_node(other)),
+        }
+    }
+
+    /// IronXL: the cells of a range for the element-wise path, with an empty cell as the number 0.
+    fn element_wise_range(
+        &mut self,
+        left: CellReferenceIndex,
+        right: CellReferenceIndex,
+    ) -> Vec<Vec<ArrayNode>> {
+        let mut values = self.evaluate_range(left, right);
+        for node in values.iter_mut().flatten() {
+            if matches!(node, ArrayNode::Empty) {
+                *node = ArrayNode::Number(0.0);
+            }
+        }
+        values
+    }
+
     pub(crate) fn fn_true(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             CalcResult::Boolean(true)
@@ -138,7 +174,7 @@ impl<'a> Model<'a> {
         // Normalize cond to a 2-D array, or take the scalar early-return path.
         let cond_array: Vec<Vec<ArrayNode>> = match cond_result {
             error @ CalcResult::Error { .. } => return error,
-            CalcResult::Range { left, right } => self.evaluate_range(left, right),
+            CalcResult::Range { left, right } => self.element_wise_range(left, right),
             CalcResult::Array(a) => a,
             other => {
                 // Scalar cond: cast to bool and evaluate the chosen branch directly.
@@ -158,20 +194,13 @@ impl<'a> Model<'a> {
         };
 
         // Evaluate branches once and normalise each to a scalar or 2-D array.
+        // IronXL: a range branch gives 0 for an empty cell (`element_wise_arg`).
         let true_result = self.evaluate_node_in_context(&args[1], cell);
-        let true_arg = match true_result {
-            CalcResult::Range { left, right } => IfArg::Array(self.evaluate_range(left, right)),
-            CalcResult::Array(a) => IfArg::Array(a),
-            other => IfArg::Scalar(calc_result_to_array_node(other)),
-        };
+        let true_arg = self.element_wise_arg(true_result);
 
         let false_arg: Option<IfArg> = if has_else {
             let r = self.evaluate_node_in_context(&args[2], cell);
-            Some(match r {
-                CalcResult::Range { left, right } => IfArg::Array(self.evaluate_range(left, right)),
-                CalcResult::Array(a) => IfArg::Array(a),
-                other => IfArg::Scalar(calc_result_to_array_node(other)),
-            })
+            Some(self.element_wise_arg(r))
         } else {
             None
         };
@@ -242,8 +271,9 @@ impl<'a> Model<'a> {
         let value = self.evaluate_node_in_context(&args[0], cell);
 
         // Normalize value to a 2-D array, or take the scalar early-return path.
+        // IronXL: a range value gives 0 for an empty cell (`element_wise_range`).
         let value_array: Vec<Vec<ArrayNode>> = match value {
-            CalcResult::Range { left, right } => self.evaluate_range(left, right),
+            CalcResult::Range { left, right } => self.element_wise_range(left, right),
             CalcResult::Array(a) => a,
             CalcResult::Error { ref error, .. } if is_handled(error) => {
                 // Scalar handled error: evaluate the fallback branch directly.
@@ -258,11 +288,7 @@ impl<'a> Model<'a> {
         // value is an array: replace each handled error element with the
         // fallback, broadcasting the fallback across positions.
         let fallback_result = self.evaluate_node_in_context(&args[1], cell);
-        let fallback_arg = match fallback_result {
-            CalcResult::Range { left, right } => IfArg::Array(self.evaluate_range(left, right)),
-            CalcResult::Array(a) => IfArg::Array(a),
-            other => IfArg::Scalar(calc_result_to_array_node(other)),
-        };
+        let fallback_arg = self.element_wise_arg(fallback_result);
 
         // Output size = largest extent across value and the fallback.
         let value_rows = value_array.len();
@@ -299,6 +325,8 @@ impl<'a> Model<'a> {
     }
 
     /// =IFS(condition1, value, [condition, value]*)
+    /// IronXL: a range or an array condition runs IFS once for each element, as in Excel. See
+    /// [`Model::ifs_element_wise`].
     pub(crate) fn fn_ifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let args_count = args.len();
         if args_count < 2 {
@@ -310,13 +338,13 @@ impl<'a> Model<'a> {
         }
         let case_count = args_count / 2;
         for case_index in 0..case_count {
-            let value = self.get_boolean(&args[2 * case_index], cell);
-            match value {
-                Ok(b) => {
-                    if b {
-                        return self.evaluate_node_in_context(&args[2 * case_index + 1], cell);
-                    }
-                }
+            let condition = self.evaluate_node_in_context(&args[2 * case_index], cell);
+            if matches!(condition, CalcResult::Range { .. } | CalcResult::Array(_)) {
+                return self.ifs_element_wise(condition, &args[2 * case_index..], cell);
+            }
+            match self.cast_to_bool(condition, cell) {
+                Ok(true) => return self.evaluate_node_in_context(&args[2 * case_index + 1], cell),
+                Ok(false) => {}
                 Err(s) => return s,
             }
         }
@@ -325,5 +353,47 @@ impl<'a> Model<'a> {
             origin: cell,
             message: "Did not find a match".to_string(),
         }
+    }
+
+    /// IronXL: the element-wise path of IFS, from the first condition that is a range or an array.
+    /// `args` starts at that condition; the conditions before it are FALSE. Each position takes
+    /// the value of the first TRUE condition at that position, with the broadcast of IF. An error
+    /// condition gives its error, and no TRUE condition gives #N/A. A range gives 0 for an empty
+    /// cell (`element_wise_arg`).
+    fn ifs_element_wise(
+        &mut self,
+        first_condition: CalcResult,
+        args: &[Node],
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        let mut cases: Vec<(IfArg, IfArg)> = Vec::with_capacity(args.len() / 2);
+        let mut first = Some(first_condition);
+        for pair in args.chunks(2) {
+            let condition = match first.take() {
+                Some(condition) => condition,
+                None => self.evaluate_node_in_context(&pair[0], cell),
+            };
+            let condition_arg = self.element_wise_arg(condition);
+            let value = self.evaluate_node_in_context(&pair[1], cell);
+            cases.push((condition_arg, self.element_wise_arg(value)));
+        }
+        let (rows, cols) = if_args_dims(cases.iter().flat_map(|(c, v)| [c, v]));
+        let output = (0..rows)
+            .map(|r| {
+                (0..cols)
+                    .map(|c| {
+                        for (condition, value) in &cases {
+                            match array_node_to_bool(&if_arg_at(condition, r, c)) {
+                                Ok(true) => return if_arg_at(value, r, c),
+                                Ok(false) => {}
+                                Err(error) => return error,
+                            }
+                        }
+                        ArrayNode::Error(Error::NA)
+                    })
+                    .collect()
+            })
+            .collect();
+        CalcResult::Array(output)
     }
 }

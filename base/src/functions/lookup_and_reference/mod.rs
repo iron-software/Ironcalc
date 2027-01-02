@@ -1,9 +1,8 @@
-use crate::calc_result::Range;
 use crate::cast::{calc_result_to_array_node, NumberOrArray};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
-use crate::implicit_intersection::implicit_intersection;
+use crate::functions::logical::{if_arg_at, if_args_dims, IfArg};
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
     utils::ParsedReference,
@@ -160,6 +159,26 @@ fn index_effective_indices(
         }
     } else {
         (row_num, col_num)
+    }
+}
+
+/// IronXL: a position argument of INDEX as an element-wise argument.
+fn position_arg(position: NumberOrArray) -> IfArg {
+    match position {
+        NumberOrArray::Number(f) => IfArg::Scalar(ArrayNode::Number(f)),
+        NumberOrArray::Array(array) => IfArg::Array(array),
+    }
+}
+
+/// IronXL: the 0-based index of one effective INDEX position on a side with `size` cells. The
+/// position 0 is the whole side, so it is one cell only when the side has one cell; else #VALUE!.
+/// A position after the last cell gives #REF!.
+fn index_single_position(position: usize, size: usize) -> Result<usize, Error> {
+    match position {
+        0 if size == 1 => Ok(0),
+        0 => Err(Error::VALUE),
+        p if p > size => Err(Error::REF),
+        p => Ok(p - 1),
     }
 }
 
@@ -393,11 +412,12 @@ impl<'a> Model<'a> {
         }
         // A missing or empty argument evaluates to 0, which means "the whole
         // row/column". A negative index is an error.
-        let row_num = match self.get_number(&args[1], cell) {
-            Ok(f) => f,
+        // IronXL: a range or an array of positions gives one value for each position.
+        let row_position = match self.index_position(&args[1], cell) {
+            Ok(position) => position,
             Err(s) => return s,
         };
-        if row_num < 0.0 {
+        if matches!(row_position, NumberOrArray::Number(f) if f < 0.0) {
             return CalcResult::Error {
                 error: Error::VALUE,
                 origin: cell,
@@ -405,12 +425,24 @@ impl<'a> Model<'a> {
             };
         }
         let two_arg = args.len() == 2;
-        let col_num = if two_arg {
-            0.0
+        let col_position = if two_arg {
+            NumberOrArray::Number(0.0)
         } else {
-            match self.get_number(&args[2], cell) {
-                Ok(f) => f,
+            match self.index_position(&args[2], cell) {
+                Ok(position) => position,
                 Err(s) => return s,
+            }
+        };
+        let (row_num, col_num) = match (row_position, col_position) {
+            (NumberOrArray::Number(row_num), NumberOrArray::Number(col_num)) => (row_num, col_num),
+            (row_position, col_position) => {
+                return self.index_element_wise(
+                    &args[0],
+                    position_arg(row_position),
+                    position_arg(col_position),
+                    two_arg,
+                    cell,
+                )
             }
         };
         if col_num < 0.0 {
@@ -480,6 +512,108 @@ impl<'a> Model<'a> {
                 message: "Expecting a Range".to_string(),
             },
         }
+    }
+
+    /// IronXL: reads a position argument of INDEX. A number, or an array of positions: a range
+    /// or an array of more than one element. A one-element array or range gives its number.
+    fn index_position(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> Result<NumberOrArray, CalcResult> {
+        match self.get_number_or_array(node, cell)? {
+            NumberOrArray::Array(array) if array.len() == 1 && array[0].len() == 1 => {
+                match self.array_node_to_position(&array[0][0]) {
+                    Ok(f) => Ok(NumberOrArray::Number(f)),
+                    Err(error) => Err(array_node_to_calc_result(&error, cell)),
+                }
+            }
+            position => Ok(position),
+        }
+    }
+
+    /// IronXL: the number of one position element, or the error element: an error element keeps
+    /// its error, and a text that is not a number gives #VALUE!. A Boolean is 1 or 0, and an
+    /// empty element is 0.
+    fn array_node_to_position(&mut self, node: &ArrayNode) -> Result<f64, ArrayNode> {
+        match node {
+            ArrayNode::Number(n) => Ok(*n),
+            ArrayNode::Boolean(b) => Ok(if *b { 1.0 } else { 0.0 }),
+            ArrayNode::Empty => Ok(0.0),
+            ArrayNode::String(s) => match self.cast_number(s) {
+                Some(f) => Ok(f),
+                None => Err(ArrayNode::Error(Error::VALUE)),
+            },
+            ArrayNode::Error(e) => Err(ArrayNode::Error(e.clone())),
+        }
+    }
+
+    /// IronXL: INDEX with an array of row or column positions, as in Excel. Each position, with
+    /// the broadcast of IF, gives the value of one cell or element of the source. An empty cell
+    /// stays an empty element, so `=ISBLANK(INDEX(INDEX(G1:G2,{1;2}),2,1))` is TRUE for an empty
+    /// `G2`. A position that selects more than one cell (0 on a side with more than one cell) or a
+    /// negative position gives #VALUE!; a position outside the source gives #REF!.
+    fn index_element_wise(
+        &mut self,
+        source: &Node,
+        row_arg: IfArg,
+        col_arg: IfArg,
+        two_arg: bool,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        let source = match self.evaluate_lookup_vector_node(source, cell) {
+            CalcResult::Range { left, right } => LookupTable::Range { left, right },
+            // An array with no element gives #REF! for each position (`index_single_position`).
+            CalcResult::Array(array) => LookupTable::Array(array),
+            error @ CalcResult::Error { .. } => return error,
+            _ => {
+                return CalcResult::Error {
+                    error: Error::VALUE,
+                    origin: cell,
+                    message: "Expecting a Range".to_string(),
+                }
+            }
+        };
+        let num_rows = source.rows() as usize;
+        let num_cols = source.columns() as usize;
+        let (rows, cols) = if_args_dims([&row_arg, &col_arg].into_iter());
+        let mut output = Vec::with_capacity(rows);
+        for r in 0..rows {
+            let mut output_row = Vec::with_capacity(cols);
+            for c in 0..cols {
+                let row_num = self.array_node_to_position(&if_arg_at(&row_arg, r, c));
+                let col_num = self.array_node_to_position(&if_arg_at(&col_arg, r, c));
+                let node = match (row_num, col_num) {
+                    (Err(error), _) | (_, Err(error)) => error,
+                    (Ok(row_num), Ok(col_num)) if row_num < 0.0 || col_num < 0.0 => {
+                        ArrayNode::Error(Error::VALUE)
+                    }
+                    (Ok(row_num), Ok(col_num)) => {
+                        let (row_eff, col_eff) = index_effective_indices(
+                            num_rows,
+                            row_num.floor() as usize,
+                            col_num.floor() as usize,
+                            two_arg,
+                        );
+                        match (
+                            index_single_position(row_eff, num_rows),
+                            index_single_position(col_eff, num_cols),
+                        ) {
+                            (Ok(row), Ok(column)) => calc_result_to_array_node(source.get(
+                                self,
+                                row as i32,
+                                column as i32,
+                                cell,
+                            )),
+                            (Err(error), _) | (_, Err(error)) => ArrayNode::Error(error),
+                        }
+                    }
+                };
+                output_row.push(node);
+            }
+            output.push(output_row);
+        }
+        CalcResult::Array(output)
     }
 
     //     MATCH(lookup_value, lookup_array, [match_type])
@@ -848,8 +982,7 @@ impl<'a> Model<'a> {
         }
 
         // The index argument may be a single number or an array/range. In the array
-        // case we broadcast: each index element selects the matching value argument,
-        // collapsed to a single scalar (the result has the shape of the index array).
+        // case we broadcast: each index element selects the matching value argument.
         match self.get_number_or_array(&args[0], cell) {
             Ok(NumberOrArray::Number(index_num)) => {
                 let index_num = index_num as usize;
@@ -859,28 +992,47 @@ impl<'a> Model<'a> {
                 self.evaluate_node_with_reference(&args[index_num], cell)
             }
             Ok(NumberOrArray::Array(index_array)) => {
-                let result = index_array
-                    .iter()
-                    .map(|row| {
-                        row.iter()
-                            .map(|node| self.choose_element(args, node, cell))
-                            .collect()
-                    })
-                    .collect();
-                CalcResult::Array(result)
+                self.choose_element_wise(IfArg::Array(index_array), args, cell)
             }
             Err(calc_err) => calc_err,
         }
     }
 
-    /// Selects the CHOOSE value argument for a single index element and collapses
-    /// it to one array cell. A chosen range is reduced by implicit intersection.
-    fn choose_element(
+    /// IronXL: the element-wise path of CHOOSE, for an array or a range index, as in Excel. Each
+    /// value argument is evaluated once. Each position takes the element of the chosen value at
+    /// that position, with the broadcast of IF, so `=CHOOSE({1},G1:G2)` gives two elements. A
+    /// chosen range gives 0 for an empty cell (`element_wise_arg`).
+    fn choose_element_wise(
         &mut self,
+        index_arg: IfArg,
         args: &[Node],
-        index_node: &ArrayNode,
         cell: CellReferenceIndex,
-    ) -> ArrayNode {
+    ) -> CalcResult {
+        let mut values = Vec::with_capacity(args.len() - 1);
+        for arg in &args[1..] {
+            let value = self.evaluate_node_with_reference(arg, cell);
+            values.push(self.element_wise_arg(value));
+        }
+        let (rows, cols) = if_args_dims(std::iter::once(&index_arg).chain(values.iter()));
+        let output = (0..rows)
+            .map(|r| {
+                (0..cols)
+                    .map(
+                        |c| match self.choose_index(&if_arg_at(&index_arg, r, c), values.len()) {
+                            Ok(index) => if_arg_at(&values[index], r, c),
+                            Err(error) => error,
+                        },
+                    )
+                    .collect()
+            })
+            .collect();
+        CalcResult::Array(output)
+    }
+
+    /// IronXL: the 0-based value argument that one index element of CHOOSE selects, or the error
+    /// element: an error element keeps its error, and a text that is not a number or an index
+    /// outside 1 to `count` gives #VALUE!.
+    fn choose_index(&mut self, index_node: &ArrayNode, count: usize) -> Result<usize, ArrayNode> {
         let index_num = match index_node {
             ArrayNode::Number(n) => *n,
             ArrayNode::Boolean(b) => {
@@ -893,25 +1045,15 @@ impl<'a> Model<'a> {
             ArrayNode::Empty => 0.0,
             ArrayNode::String(s) => match self.cast_number(s) {
                 Some(f) => f,
-                None => return ArrayNode::Error(Error::VALUE),
+                None => return Err(ArrayNode::Error(Error::VALUE)),
             },
-            ArrayNode::Error(e) => return ArrayNode::Error(e.clone()),
+            ArrayNode::Error(e) => return Err(ArrayNode::Error(e.clone())),
         } as usize;
 
-        if index_num < 1 || index_num > (args.len() - 1) {
-            return ArrayNode::Error(Error::VALUE);
+        if index_num < 1 || index_num > count {
+            return Err(ArrayNode::Error(Error::VALUE));
         }
-
-        let value = match self.evaluate_node_with_reference(&args[index_num], cell) {
-            CalcResult::Range { left, right } => {
-                match implicit_intersection(&cell, &Range { left, right }) {
-                    Some(reference) => self.evaluate_cell(reference),
-                    None => CalcResult::new_error(Error::VALUE, cell, "Invalid range".to_string()),
-                }
-            }
-            other => other,
-        };
-        calc_result_to_array_node(value)
+        Ok(index_num - 1)
     }
 
     // COLUMNS(array)

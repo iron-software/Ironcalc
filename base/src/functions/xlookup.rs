@@ -6,6 +6,9 @@ use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
 
+use crate::cast::calc_result_to_array_node;
+use crate::functions::logical::{if_arg_at, IfArg};
+
 use super::{
     binary_search::{
         binary_search_descending_or_greater, binary_search_descending_or_smaller,
@@ -15,7 +18,7 @@ use super::{
     util::{compare_values, from_wildcard_to_regex, result_matches_regex},
 };
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone, Copy)]
 enum SearchMode {
     StartAtFirstItem = 1,
     StartAtLastItem = -1,
@@ -23,7 +26,7 @@ enum SearchMode {
     BinarySearchAscending = 2,
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone, Copy)]
 enum MatchMode {
     ExactMatchSmaller = -1,
     ExactMatch = 0,
@@ -167,6 +170,48 @@ fn array_shape(rows: &[Vec<ArrayNode>]) -> (i32, i32) {
         rows.len() as i32,
         rows.first().map(|row| row.len()).unwrap_or(0) as i32,
     )
+}
+
+/// The 0-based position of the match of `lookup_value` in `array`, with the match mode and the
+/// search mode of XLOOKUP, or `None` when no item matches. A wildcard match with a binary search
+/// gives #VALUE!.
+fn xlookup_index(
+    lookup_value: &CalcResult,
+    array: &[CalcResult],
+    match_mode: MatchMode,
+    search_mode: SearchMode,
+    cell: CellReferenceIndex,
+) -> Result<Option<usize>, CalcResult> {
+    match search_mode {
+        SearchMode::StartAtFirstItem | SearchMode::StartAtLastItem => {
+            Ok(linear_search(lookup_value, array, search_mode, match_mode))
+        }
+        SearchMode::BinarySearchAscending | SearchMode::BinarySearchDescending => {
+            let index = if match_mode == MatchMode::ExactMatchLarger {
+                if search_mode == SearchMode::BinarySearchAscending {
+                    binary_search_or_greater(lookup_value, array)
+                } else {
+                    binary_search_descending_or_greater(lookup_value, array)
+                }
+            } else if search_mode == SearchMode::BinarySearchAscending {
+                binary_search_or_smaller(lookup_value, array)
+            } else {
+                binary_search_descending_or_smaller(lookup_value, array)
+            };
+            match index {
+                Some(_) if match_mode == MatchMode::WildcardMatch => Err(CalcResult::Error {
+                    error: Error::VALUE,
+                    origin: cell,
+                    message: "Cannot use wildcard in binary search".to_string(),
+                }),
+                Some(l) => Ok(Some(l as usize).filter(|&l| {
+                    match_mode != MatchMode::ExactMatch
+                        || compare_values(&array[l], lookup_value) == 0
+                })),
+                None => Ok(None),
+            }
+        }
+    }
 }
 
 impl<'a> Model<'a> {
@@ -325,41 +370,49 @@ impl<'a> Model<'a> {
             Ok(array) => array,
             Err(error) => return error,
         };
-        let index = match search_mode {
-            SearchMode::StartAtFirstItem | SearchMode::StartAtLastItem => {
-                linear_search(&lookup_value, &array, search_mode, match_mode)
-            }
-            SearchMode::BinarySearchAscending | SearchMode::BinarySearchDescending => {
-                let index = if match_mode == MatchMode::ExactMatchLarger {
-                    if search_mode == SearchMode::BinarySearchAscending {
-                        binary_search_or_greater(&lookup_value, &array)
-                    } else {
-                        binary_search_descending_or_greater(&lookup_value, &array)
-                    }
-                } else if search_mode == SearchMode::BinarySearchAscending {
-                    binary_search_or_smaller(&lookup_value, &array)
-                } else {
-                    binary_search_descending_or_smaller(&lookup_value, &array)
+        // IronXL: a range or an array lookup_value gives one result for each element, as in Excel.
+        let lookup_values = match lookup_value {
+            CalcResult::Range { left, right } => self.evaluate_range(left, right),
+            CalcResult::Array(values) => values,
+            lookup_value => {
+                return match xlookup_index(&lookup_value, &array, match_mode, search_mode, cell) {
+                    Ok(Some(index)) => self.lookup_vector_item(&result, direction, index, cell),
+                    Ok(None) => if_not_found,
+                    Err(error) => error,
                 };
-                match index {
-                    Some(_) if match_mode == MatchMode::WildcardMatch => {
-                        return CalcResult::Error {
-                            error: Error::VALUE,
-                            origin: cell,
-                            message: "Cannot use wildcard in binary search".to_string(),
-                        };
-                    }
-                    Some(l) => Some(l as usize).filter(|&l| {
-                        match_mode != MatchMode::ExactMatch
-                            || compare_values(&array[l], &lookup_value) == 0
-                    }),
-                    None => None,
-                }
             }
         };
-        match index {
-            Some(index) => self.lookup_vector_item(result, direction, index, cell),
-            None => if_not_found,
+        let if_not_found = self.element_wise_arg_keep_empty(if_not_found);
+        let mut output = Vec::with_capacity(lookup_values.len());
+        for (r, row) in lookup_values.iter().enumerate() {
+            let mut output_row = Vec::with_capacity(row.len());
+            for (c, node) in row.iter().enumerate() {
+                let item = match node {
+                    ArrayNode::Error(error) => ArrayNode::Error(error.clone()),
+                    node => {
+                        let value = array_node_to_calc_result(node, cell);
+                        match xlookup_index(&value, &array, match_mode, search_mode, cell) {
+                            Ok(Some(index)) => calc_result_to_array_node(
+                                self.lookup_vector_item(&result, direction, index, cell),
+                            ),
+                            Ok(None) => if_arg_at(&if_not_found, r, c),
+                            Err(error) => calc_result_to_array_node(error),
+                        }
+                    }
+                };
+                output_row.push(item);
+            }
+            output.push(output_row);
+        }
+        CalcResult::Array(output)
+    }
+
+    /// IronXL: an if_not_found argument of an array lookup_value. A range gives the value of each
+    /// cell, and an empty cell stays an empty element.
+    fn element_wise_arg_keep_empty(&mut self, result: CalcResult) -> IfArg {
+        match result {
+            CalcResult::Range { left, right } => IfArg::Array(self.evaluate_range(left, right)),
+            other => self.element_wise_arg(other),
         }
     }
 
@@ -400,7 +453,7 @@ impl<'a> Model<'a> {
     /// One cell gives its value. More cells give a range or an array, which spills.
     fn lookup_vector_item(
         &mut self,
-        vector: LookupVector,
+        vector: &LookupVector,
         direction: Direction,
         index: usize,
         cell: CellReferenceIndex,
@@ -408,6 +461,7 @@ impl<'a> Model<'a> {
         let offset = index as i32;
         match vector {
             LookupVector::Range { left, right } => {
+                let (left, right) = (*left, *right);
                 let (left, right) = if direction == Direction::Vertical {
                     let row = left.row + offset;
                     (

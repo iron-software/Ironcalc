@@ -29,6 +29,7 @@ mod test_date_time_parts_round_to_second;
 mod test_datedif_leap_month_end;
 mod test_days360_month_end;
 mod test_degrees_radians;
+mod test_element_wise_empty_cell;
 mod test_error_propagation;
 mod test_evaluate_cells;
 mod test_evaluate_formula_at;

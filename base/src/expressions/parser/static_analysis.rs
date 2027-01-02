@@ -540,6 +540,12 @@ fn static_analysis_xlookup(args: &[Node]) -> StaticResult {
     if args.len() < 3 {
         return StaticResult::Scalar;
     }
+    // IronXL: a range or an array lookup_value gives one result for each element.
+    match run_static_analysis_on_node(&args[0]) {
+        StaticResult::Scalar => {}
+        StaticResult::Array(a, b) | StaticResult::Range(a, b) => return StaticResult::Array(a, b),
+        StaticResult::Unknown => return StaticResult::Unknown,
+    }
     match (
         run_static_analysis_on_node(&args[1]),
         run_static_analysis_on_node(&args[2]),
@@ -1762,12 +1768,12 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::If => scalar_arguments(args),
         Function::Iferror => scalar_arguments(args),
         Function::Ifna => scalar_arguments(args),
-        Function::Ifs => not_implemented(args),
+        Function::Ifs => scalar_arguments(args),
         Function::Lambda => StaticResult::Unknown,
         Function::Let => StaticResult::Unknown,
         Function::Not => StaticResult::Scalar,
         Function::Or => StaticResult::Scalar,
-        Function::Switch => not_implemented(args),
+        Function::Switch => scalar_arguments(args),
         Function::True => StaticResult::Scalar,
         Function::Xor => StaticResult::Scalar,
         Function::Abs => scalar_arguments(args),
