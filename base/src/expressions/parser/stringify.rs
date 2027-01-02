@@ -1,4 +1,4 @@
-use super::{super::utils::quote_name, Node, Reference};
+use super::{super::utils::quote_name, ArrayNode, Node, Reference};
 use crate::case_fold::same_folded;
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::move_formula::to_string_array_node;
@@ -7,7 +7,10 @@ use crate::expressions::token::OpUnary;
 use crate::functions::Function;
 use crate::language::{get_language, Language};
 use crate::locale::{get_locale, Locale};
-use crate::{expressions::types::CellReferenceRC, number_format::to_excel_precision_str};
+use crate::{
+    expressions::types::CellReferenceRC,
+    number_format::{to_excel_precision_str, to_round_trip_str},
+};
 
 pub enum DisplaceData {
     Column {
@@ -505,7 +508,13 @@ fn stringify(
             }
         }
         NumberKind(number) => {
-            let s = to_excel_precision_str(*number);
+            // IronXL: the internal R1C1 text (no context) keeps the full value of the number, so it
+            // is a key that never merges two formulas whose numbers differ.
+            let s = if context.is_none() {
+                to_round_trip_str(*number)
+            } else {
+                to_excel_precision_str(*number)
+            };
             if locale.numbers.symbols.decimal == "." {
                 s
             } else {
@@ -928,7 +937,19 @@ fn stringify(
                     } else {
                         first_column = false;
                     }
-                    row_string.push_str(&to_string_array_node(el, locale, language));
+                    match el {
+                        // IronXL: the internal R1C1 text keeps the full value, as for NumberKind.
+                        ArrayNode::Number(number) if context.is_none() => {
+                            let text = to_round_trip_str(*number);
+                            if locale.numbers.symbols.decimal == "." {
+                                row_string.push_str(&text);
+                            } else {
+                                row_string
+                                    .push_str(&text.replace('.', &locale.numbers.symbols.decimal));
+                            }
+                        }
+                        _ => row_string.push_str(&to_string_array_node(el, locale, language)),
+                    }
                 }
                 matrix_string.push_str(&row_string);
             }

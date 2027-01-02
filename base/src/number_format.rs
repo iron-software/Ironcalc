@@ -126,6 +126,19 @@ pub fn to_excel_precision_str(value: f64) -> String {
     to_precision_str(value, 15)
 }
 
+// IronXL: the text of a number that reads back as the same number. It is the 15-digit text when
+// that text reads back as the same number, else the 17-digit text, which always reads back.
+// The internal R1C1 text of a formula uses it, so two formulas whose numbers differ in the 16th or
+// 17th significant digit never share one parsed formula.
+pub fn to_round_trip_str(value: f64) -> String {
+    let text = to_excel_precision_str(value);
+    if text.parse::<f64>() == Ok(value) {
+        text
+    } else {
+        to_precision_str(value, 17)
+    }
+}
+
 pub fn to_excel_precision(value: f64, precision: usize) -> f64 {
     if !value.is_finite() {
         return value;

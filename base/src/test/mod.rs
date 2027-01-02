@@ -83,6 +83,7 @@ mod test_fn_sumif_array;
 mod test_fn_sumif_resize;
 mod test_fn_sumifs;
 mod test_fn_time;
+mod test_formula_key_full_number;
 mod test_frozen_rows_columns;
 mod test_gcd_lcm;
 mod test_general;
